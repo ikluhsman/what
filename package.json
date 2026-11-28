@@ -8,7 +8,14 @@
     "dev": "nuxt dev",
     "build": "nuxt build",
     "start": "node --env-file-if-exists=.env .output/server/index.mjs",
-    "postinstall": "nuxt prepare"
+    "postinstall": "nuxt prepare",
+    "test": "npm run test:unit && npm run test:api",
+    "test:unit": "vitest run tests/unit",
+    "test:api": "nuxt build && vitest run tests/api",
+    "test:e2e": "nuxt build && playwright test",
+    "test:stt": "docker run --rm -v \"$PWD/stt/server.py:/app/server.py:ro\" -v \"$PWD/stt/tests:/app/tests:ro\" --entrypoint python ${STT_IMAGE:-what-stt:latest} -m unittest discover -s tests",
+    "test:speech": "STT_TEST_URL=${STT_TEST_URL:-ws://127.0.0.1:8000/ws} vitest run tests/speech",
+    "test:all": "vitest run tests/unit && nuxt build && vitest run tests/api && playwright test && npm run test:stt"
   },
   "engines": {
     "node": ">=22.13"
@@ -21,5 +28,11 @@
     "nuxt-auth-utils": "^0.6.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/ws": "^8.18.2",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.1"
   }
 }
