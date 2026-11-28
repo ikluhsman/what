@@ -41,6 +41,16 @@ The owner does not want conversations leaving the network, so local speech is no
 - Install: the manifest is now linked from the page, and a banner offers installation (system dialog on Android/desktop Chrome, instructions on iPhone Safari). The owner confirmed installation on a real phone. The service worker is deliberately not registered.
 - Reached over HTTPS at the owner's domain through nginx on another host (`HOST` in `.env`); captions, the voice wizard and voice labels were confirmed there on a real phone with a real voice.
 
+### Test suite (built 2026-11-28)
+
+- 130 tests: 36 unit, 53 API, 16 browser, 25 for the speech container, plus 3 optional ones against the running container with a real recording. Commands and what each layer covers are in the README under Tests.
+- Checked: all pass; the browser tests passed three times in a row; six rules were deliberately broken one at a time (voice match threshold, a voiceprint leaking to the browser, history readable by another account, live captions readable without a share, changing your own permission, unknown voices passing in Known voices mode) and each was caught.
+- Writing the tests found three faults, all fixed:
+  1. When the speech container could not be reached, the relay never closed the browser's connection, so the screen said "Listening" indefinitely. Node's WebSocket raises only `error`, not `close`, for a connection that never opens. The screen now says "Reconnecting" and retries.
+  2. Messages (toasts) appeared at the bottom of the screen and covered Start and Stop on a phone for five seconds, for instance right after choosing a listening mode. They now appear just below the header.
+  3. The speech container corrupted audio sent in pieces with an odd number of bytes. The app's own browser code never does that, so only other programs using the container were affected.
+- Not covered: Safari and Firefox (Chromium only); the Deepgram path beyond what the app decides before contacting Deepgram; the `cpu` profile; real microphones, rooms and phones; the nginx/HTTPS setup; CI.
+
 ### On the back burner: second-microphone merge (owner's idea)
 
 Let a reader's device listen as well, and merge the two transcripts so that each sentence comes from whichever microphone heard it better. Sketch: both streams reach the same server, so sentences share a clock; match sentences that overlap in time, keep the louder (or more confident) one, keep sentences only one microphone caught, and take the speaker label from the better copy. Show the fastest version live and write the merged version to history. Risks: sentence boundaries differ between microphones, and a failed match shows a line twice. Needs real two-phone recordings to tune, so do it after simple sharing has been tried on two phones.
@@ -59,11 +69,10 @@ The owner asked whether the app could run on an Android Auto screen. It cannot: 
 
 ## Next steps, in order
 
-1. Create the GitHub repo `what` (owner's account) and push this history. Visibility is the owner's choice; the README assumes it will be public eventually.
-2. Create a Deepgram account and key, fill in `.env`, run `npm run dev`, and work through item 1 above on localhost.
-3. Build and run with Docker Compose on the home server behind the existing reverse proxy. The owner is considering the domain `whattheapp.app`.
-4. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
-5. Create his account, add family names under Settings → Names and words to get right.
+1. Publish the two images to ghcr.io with a GitHub Actions workflow, and run the tests in CI in the same change (needs `gh auth login` on the owner's machine).
+2. Try live sharing on two real phones, and decide whether a reader's device should show a named person's captions automatically instead of offering a banner.
+3. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
+4. Create his account and have the family teach their voices.
 
 ## Decisions already made (and why)
 
@@ -78,7 +87,8 @@ The owner asked whether the app could run on an Android Auto screen. It cannot: 
 
 - **Provider adapter.** The plan was to compare Deepgram with AssemblyAI Universal-Streaming and Soniox on real conversations. Deepgram specifics currently live in `server/api/stt/token.post.ts` and `onMessage()` in `useCaptions.ts`; extract an interface before adding a second provider.
 - Unsaved lines are queued in memory only; a page reload while offline loses them. Consider persisting the queue.
-- No automated tests. The curl and Playwright checks above would make a good first suite.
+- **Sound labels.** The owner asked whether laughter, whistling, birds, a dog barking and similar sounds could be detected. Not today: only speech is recognised. It would take a sound-event classifier (the kind trained on AudioSet, a few hundred everyday sounds) running beside the recogniser in the speech container, sending messages such as `{"type": "sound", "label": "dog barking"}` to be shown like the bracketed notes in television captions. Useful beyond interference: a doorbell, a phone ringing, a smoke alarm. Not yet investigated: which model (size, licence, an ONNX export), how often it is wrong in a living room, and how to keep it from flooding the screen. It labels the noise; it does not remove it from the speech.
+- No linter or type checker. No CI yet: the tests run locally only (planned together with publishing the images).
 - The daily cap trusts the browser's heartbeats. Server-side metering would need the audio relayed through the backend.
 - No export of a conversation (copy or share) yet.
 - A screen that shows only the latest sentence in very large type might suit a phone held at arm's length.

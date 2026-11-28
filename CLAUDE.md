@@ -12,7 +12,21 @@ Read `README.md` for the user-facing description and `HANDOFF.md` for current st
 - `npm start` — run the build, reads `.env` if present
 - `docker compose --profile gpu up -d --build` — the supported way to run it with local speech (`--profile cpu` without an NVIDIA GPU; no profile for Deepgram only)
 
-Node 22.13+ is required (`node:sqlite`). There is no test suite or linter yet.
+- `npm test` — unit tests, then build, then API tests (seconds; run this after any server change)
+- `npm run test:e2e` — browser tests (Playwright, headless Chromium, phone width)
+- `npm run test:stt` — speech container logic, inside the `what-stt` image, against the working copy of `stt/server.py`
+- `npm run test:all` — all of the above; `npm run test:speech` checks the running speech container with a real recording
+
+Node 22.13+ is required (`node:sqlite`). There is no linter or type checker yet (`nuxt typecheck` needs `vue-tsc`, which is not installed).
+
+## Tests
+
+- Every test file starts its own app process (`tests/helpers/app.ts`: built `.output`, spare port, temporary `DATA_DIR`) and usually its own stand-in speech service (`tests/helpers/fake-stt.ts`). Tests must never point at the running compose stack or its volumes.
+- API and browser tests run the **built** app, so rebuild after changing server or app code (`npm test` and `npm run test:e2e` do).
+- The stand-in speech service mirrors `stt/server.py`'s messages. If the protocol changes, change both, and `tests/speech` is what proves the real container still agrees.
+- Voiceprints in tests come from `tests/helpers/voices.ts`: `voice(person, take)` gives the same person on different occasions (similarity about 0.7 to 0.9) and unrelated vectors for different people.
+- In browser tests, messages (toasts) appear twice in the page, once for screen readers: match them with `getByText(text, { exact: true })`. People rows are found inside `getByRole('main')` for the same reason.
+- When a rule matters (privacy, permissions, what reaches the browser), check the test can fail: break the rule, see the test go red, restore. This was done for six rules when the suite was written.
 
 ## Architecture
 

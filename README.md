@@ -205,9 +205,32 @@ npm run build && npm start
 
 Requires Node 22.13 or newer (uses the built-in `node:sqlite`).
 
+### Tests
+
+```bash
+npm test               # unit tests, then builds the app and runs the API tests (a few seconds)
+npm run test:e2e       # browser tests in headless Chromium (first time: npx playwright install chromium)
+npm run test:stt       # the speech container's own logic, run inside its image
+npm run test:all       # all of the above
+npm run test:speech    # optional: a RUNNING speech container against a real recording
+```
+
+None of them except `test:speech` needs a GPU, a speech model or a microphone, and none touches a running installation: each test file starts its own copy of the built app on a spare port with an empty database in a temporary folder.
+
+| Folder | What it checks | How |
+|---|---|---|
+| `tests/unit` | Voice matching and enrollment rules, speech tickets, the live-sharing hub, speaker labels | The functions directly (Vitest) |
+| `tests/api` | Sign-in, accounts and permissions, history privacy, retention, the speech relay, voice labels, listening modes, live sharing, the cloud-mode cap | Real HTTP and WebSocket calls to the built app, with a stand-in speech service (`tests/helpers/fake-stt.ts`) that says what each test tells it to |
+| `tests/e2e` | The screens: captions, saving, the listening switch, the voice wizard, sharing between two devices, People, the install banner | Playwright at phone width, Chromium's fake microphone, the same stand-in speech service |
+| `stt/tests` | Cutting audio into sentences, interim requests, what each message contains, voiceprints | Python `unittest` inside the `what-stt` image, with a scripted voice-activity detector; the recognition model is never loaded |
+| `tests/speech` | That real speech comes back as the right words, and that one speaker's sentences have matching voiceprints | A public-domain recording played into the running container. `STT_TEST_EXPECT_DEVICE=cuda npm run test:speech` also fails if it has fallen back to the CPU |
+
+`npm run test:stt` needs the image built first (`docker compose --profile gpu build stt`); it mounts the current `stt/server.py` over the one in the image.
+
 - `app/` — the interface (Nuxt 4 single-page app, Nuxt UI). Live caption logic is in `app/composables/useCaptions.ts`.
 - `server/api/` — the API. `server/utils/` — database, auth and usage helpers. `server/plugins/startup.ts` — first-run admin and cleanup job.
 - `stt/` — the local speech container (Python, ONNX Runtime). For `npm run dev`, start it with `docker compose --profile gpu up -d stt` and set `STT_URL=ws://127.0.0.1:8000/ws`.
+- `tests/` — see Tests above. `tests/helpers/` holds the pieces they share.
 - `shared/` — types and retention options used by both sides.
 
 ## License
