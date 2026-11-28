@@ -118,7 +118,27 @@ To use Deepgram instead, set `STT_PROVIDER=deepgram` and `DEEPGRAM_API_KEY` in `
 
 Then choose one way to serve it over HTTPS:
 
-- **Your own reverse proxy:** forward your hostname to `127.0.0.1:3000` (the port is `PORT` in `.env`). With local speech the proxy must pass WebSockets through (`/api/stt/stream`); most do by default.
+- **Your own reverse proxy:** forward your hostname to the app's port (`127.0.0.1:3000` by default; set `HOST` in `.env` if the proxy is on another machine). With local speech the proxy must pass WebSockets through for `/api/stt/stream` and `/api/live/watch`, and must not cut idle connections after a minute. For nginx:
+
+  ```nginx
+  server {
+      listen 443 ssl;
+      server_name captions.example.com;
+      # ssl_certificate ...; ssl_certificate_key ...;
+
+      location / {
+          proxy_pass http://192.168.1.50:3000;   # the machine running What?
+          proxy_http_version 1.1;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-Proto $scheme;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_read_timeout 1h;
+          proxy_send_timeout 1h;
+      }
+  }
+  ```
 - **Bundled proxy:** set `DOMAIN` in `.env`, point its DNS at the machine, open ports 80 and 443, and run `docker compose --profile https up -d --build`. Caddy obtains the certificate automatically.
 
 Sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`. Add other people under **People**. To try it on the same machine without HTTPS, open `http://localhost:3000`.
@@ -137,6 +157,7 @@ Everything is set in `.env`. See [.env.example](.env.example) for the full list 
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | first start | Creates the first account when the database is empty. Password 10+ characters. |
 | `DAILY_MINUTES_PER_USER` | no | Per-person daily captioning cap, Deepgram only. Default 240, `0` for no cap. |
 | `DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE` | no | Default `nova-3`, `en`. |
+| `HOST` | no | Address the app is published on. Default `127.0.0.1` (this machine only). Use `0.0.0.0` or a LAN address when the reverse proxy is on another machine. |
 | `PORT` | no | Host port. Default 3000. |
 | `DOMAIN` | bundled proxy only | Public hostname for Caddy. |
 

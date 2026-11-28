@@ -14,10 +14,13 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      # Inside the container the server always listens on all interfaces, port
+      # 3000. HOST and PORT in .env only choose where that is published below.
+      HOST: 0.0.0.0
       PORT: 3000
       DATA_DIR: /data
     ports:
-      - "127.0.0.1:${PORT:-3000}:3000"
+      - "${HOST:-127.0.0.1}:${PORT:-3000}:3000"
     volumes:
       - what-data:/data
 
