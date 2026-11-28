@@ -1,0 +1,47 @@
+# What? — project notes for Claude Code
+
+Live-caption web app for a hard-of-hearing person (the owner's father is the first user). Self-hosted with Docker Compose; published as MIT so others can self-host. The displayed name is "What?"; the repo, package, image and cookie use `what`.
+
+Read `README.md` for the user-facing description and `HANDOFF.md` for current status and next steps.
+
+## Commands
+
+- `npm install` — install (runs `nuxt prepare`)
+- `npm run dev` — dev server on :3000, reads `.env`
+- `npm run build` — production build to `.output/`
+- `npm start` — run the build, reads `.env` if present
+- `docker compose --profile gpu up -d --build` — the supported way to run it with local speech (`--profile cpu` without an NVIDIA GPU; no profile for Deepgram only)
+
+Node 22.13+ is required (`node:sqlite`). There is no test suite or linter yet.
+
+## Architecture
+
+- **One Nuxt 4 app, SPA mode (`ssr: false`).** Interface in `app/`, API in `server/api/` (Nitro). One container.
+- **Speech, two providers (`STT_PROVIDER`):**
+  - `local` (the owner's choice: conversations must not leave the network). `stt/` is a Python container: `stt/server.py` takes 16 kHz mono PCM over WebSocket, cuts it into utterances with Silero VAD, and recognises them with NVIDIA Parakeet through `onnx-asr` on the GPU (CPU fallback). It re-runs recognition on the growing utterance for interim text. The browser captures PCM with `public/pcm-worklet.js` and sends it to `server/routes/api/stt/stream.ts`, a Nitro WebSocket relay to `STT_URL`; the speech container is never exposed. `/api/stt/token` returns a 60-second HMAC ticket (`server/utils/sttToken.ts`) that the relay checks on upgrade. No keyterms and no daily cap in this mode.
+  - **Voice labels (local only):** with `/ws?speakers=1` the speech container adds a 256-number voiceprint (WeSpeaker ResNet34, CPU) to each `final` with a second or more of speech. The relay strips it and turns it into `speaker: {name}` (a registered person's stored voiceprint matched, cosine 0.45 or more), `{index}` (an unknown voice, grouped per session in memory) or nothing (too short to tell). All of that is in `server/utils/voice.ts`: thresholds, `SessionSpeakers`, enrollment. The wizard (`app/components/VoiceWizard.vue`, `useVoiceSession.ts`) uses relay modes `enroll` and `verify`, then `POST /api/voice`. Table `voiceprints` (one row per user, `shared` flag); `users.voice_labels` is the per-user switch; `segments.speaker_name` keeps the name in history.
+  - `deepgram` (cloud). `server/api/stt/token.post.ts` mints a 60-second JWT (`POST /v1/auth/grant`) and builds the `wss://api.deepgram.com/v1/listen?...` URL. The browser opens that WebSocket itself with subprotocols `['bearer', token]` and streams `MediaRecorder` chunks every 250 ms. In this mode the server never sees audio.
+- **Captions:** `app/composables/useCaptions.ts` holds module-level state so captioning continues across page changes. Interim results show dimmed; `is_final` text is appended to the open line; a line closes on `speech_final`, `UtteranceEnd`, a speaker change or 420 characters. Closed lines are queued and posted to history every 4 seconds.
+- **Auth:** `nuxt-auth-utils` sealed cookie sessions, secret from `NUXT_APP_SECRET`. `requireUser()` in `server/utils/auth.ts` re-checks the user row and `session_version` on every request, so password changes and deletions revoke sessions. No public sign-up; admins create users.
+- **Data:** `node:sqlite`, file at `$DATA_DIR/what.sqlite`. Schema in `server/utils/db.ts`: `users`, `conversations`, `segments`, `usage`. Timestamps are epoch milliseconds.
+- **Retention:** per-user `retention_hours`, allowed values in `shared/retention.ts`. `purgeExpired()` runs at startup, every 15 minutes, and immediately when a user shortens the setting.
+- **Usage cap:** browser posts 30-second heartbeats to `/api/stt/heartbeat`; token minting refuses when the day's cap is used.
+
+## Rules to keep
+
+- Every query on `conversations` or `segments` must filter by the signed-in `user_id`. Admin endpoints must never return transcript text.
+- Voiceprints never leave the server: not to browsers, not in logs, not through admin endpoints. A person can only enroll their own voice. Other accounts' captions may use a voiceprint only when its `shared` flag is set.
+- New columns on existing tables go in `ADDED_COLUMNS` in `server/utils/db.ts` (SQLite has no ADD COLUMN IF NOT EXISTS).
+- Never send `DEEPGRAM_API_KEY` to the browser or log it. Never store audio: in local mode it passes through the relay and the speech container in memory only.
+- Messages from the browser to the local relay are binary PCM only; control messages are not supported there.
+- All configuration comes from environment variables read in `server/utils/config.ts`; document any new one in `.env.example` and the README table.
+- Errors use h3 `createError({ statusCode, statusMessage })`; the client shows `statusMessage`, so write it as a sentence a non-technical person can read.
+- The primary user is older and hard of hearing: large text, high contrast, few controls, plain words. Check new screens at 412 px wide and at desktop width.
+- A new MediaRecorder must be created for each WebSocket connection, because only the first chunk of a WebM stream carries the header.
+
+## Version notes (verified November 2026)
+
+- `nuxt-auth-utils` 0.6 seals sessions from `NUXT_APP_SECRET`; `NUXT_SESSION_PASSWORD` is no longer read.
+- `@vite-pwa/nuxt` 2.x uses the `generateSW` option; `workbox` is deprecated.
+- Nitro 2.14 ships h3 1.15, where `createError` takes `statusCode`.
+- Deepgram token grant accepts `ttl_seconds` from 1 to 3600 (default 30) and the API key needs the Member role or higher.

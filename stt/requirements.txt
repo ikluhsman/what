@@ -1,0 +1,5 @@
+onnx-asr[hub]>=0.12,<0.13
+onnxruntime-gpu[cuda,cudnn]>=1.27
+numpy
+websockets>=15
+kaldi-native-fbank>=1.20

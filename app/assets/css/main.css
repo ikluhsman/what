@@ -1,0 +1,20 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+:root {
+  --ui-radius: 0.5rem;
+}
+
+html, body, #__nuxt {
+  height: 100%;
+}
+
+body {
+  overscroll-behavior-y: none;
+}
+
+/* Caption text: words still being revised are dimmer than settled ones. */
+.caption-interim {
+  opacity: 0.6;
+  font-style: italic;
+}

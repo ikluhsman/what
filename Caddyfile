@@ -1,0 +1,6 @@
+# Used only with: docker compose --profile https up -d
+# Caddy obtains and renews the certificate for DOMAIN automatically.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy what:3000
+}

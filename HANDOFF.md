@@ -1,0 +1,61 @@
+# Handoff
+
+Status as of 2026-11-28. Built in a cloud workspace without Docker, without a Deepgram key, and without GitHub write access, so some steps remain.
+
+## Done and checked
+
+- Production build succeeds (`npm run build`) on Node 22.23.
+- API exercised with curl against the built server: sign-in and failed sign-in, admin-only routes, user creation and password rules, per-user isolation (a second account gets 404 reading, writing or deleting another's conversation and sees an empty list), history search, retention validation, immediate purge when retention is shortened (an 8-hour-old line was removed at 6h, a fresh one kept), usage cap arithmetic, session revocation after an admin password reset, cascade delete of a user's data.
+- Interface driven in headless Chromium with a fake microphone and a local stand-in for Deepgram's WebSocket: sign-in, Start, interim and final rendering, speaker labels, Stop, lines saved to History, retention dropdown options and confirmation, People screen, phone and desktop widths. The browser sent the `bearer` subprotocol and WebM audio starting with a valid header on each connection.
+
+## Local speech (added 2026-11-28)
+
+The owner does not want conversations leaving the network, so local speech is now the intended setup and Deepgram is an untested alternative.
+
+- `stt/` container: NVIDIA Parakeet TDT 0.6b v2 through `onnx-asr` 0.12 and `onnxruntime-gpu` 1.32 (CUDA 13 libraries from pip), Silero VAD v5 for utterance boundaries. Checked on an RTX 4060 Ti 8 GB under Docker Desktop (WSL2): loads on the GPU, uses about 3.5 GB of GPU memory, text about 0.5 s behind speech.
+- Checked with a public sample recording streamed in real time: directly to the container, through the app's WebSocket relay (a bad ticket is refused with 401), and in headless Chromium with the recording as a fake microphone at 412 px. Lines appeared and were saved to History.
+- Not yet checked: a real microphone and real conversation; the `cpu` profile; Safari on iPhone/iPad (AudioWorklet at 16 kHz); behaviour behind an HTTPS reverse proxy.
+- Tuning to try with a real microphone: `STT_END_SILENCE_MS` (pause that ends an utterance, 600), the 2-second gap that starts a new line (`LOCAL_LINE_GAP_MS` in `useCaptions.ts`), and whether the browser's noise suppression helps or hurts recognition. In one headless run a two-word utterance ("Ask not") was dropped after browser audio processing; streamed directly it was recognised.
+- NVIDIA's newer true-streaming model (`nvidia/nemotron-speech-streaming-en-0.6b`) has no ONNX export in `onnx-asr` or sherpa-onnx yet; it would need a PyTorch/NeMo image. Revisit if interim text needs to be steadier.
+
+### Voice labels (built 2026-11-28, owner's design)
+
+- Registered people teach What? their voice in Settings (wizard: read aloud about 25 seconds, clips that are too short, too quiet or a different voice are rejected, then a "say anything" check). Their lines are labelled with their username. Unknown voices are Speaker 1, 2, 3 per session; nothing is stored about them. Per-user switch "Show who is speaking" (default on). Per-user opt-in "Recognise my voice on other people's devices" (default off).
+- Checked with recordings of three different speakers: enrollment accepted about 25 s; an unseen clip of the enrolled speaker verified, a different speaker did not; in a mixed recording the enrolled speaker was named both times and the two others were consistently Speaker 1 and Speaker 2. The wizard was driven in headless Chromium at 412 px from Settings through to "Recognised", and live captions then showed the name. No voiceprint appeared in any message to the browser.
+- Not yet checked: real people on a real microphone, in a room, at a distance. The thresholds in `server/utils/voice.ts` come from clean recordings and will probably need adjusting. Also unchecked: two accounts with the sharing switch on.
+- Known limits: utterances with under a second of speech get no label and join the line in progress, so a quick "yes" from someone else can appear under the previous speaker. A new voice needs one utterance of two seconds before it gets a number. Overlapping speech gets one label. The label is the username; there is no separate display name yet.
+- In local mode the "Names and words to get right" setting is hidden because it has no effect there.
+
+## Not yet checked
+
+1. **Real Deepgram end to end** (only if Deepgram is used). The token grant call and the live message shapes are written from the current docs but have not run against the real service. Check: token minting with a real key, interim/final behaviour, `diarize`, `keyterm`, `utterance_end_ms`, and reconnection after a network drop.
+2. **Docker `https` profile.** Checked on 2026-11-28 under Docker Desktop (WSL2): the image builds, the container runs as `node` (uid 1000) and writes `/data`, the healthcheck reports healthy, sign-in and history work, and data survives a container restart. Still unchecked: the `https` profile obtaining a certificate with a real `DOMAIN`.
+3. **iPhone/iPad Safari.** Safari records MP4/AAC, not WebM. Deepgram should detect the container, but confirm on a real device. Also confirm the screen stays awake and the app installs to the home screen.
+4. **Android Chrome** on the father's actual phone, including install to home screen and behaviour when the screen locks.
+5. The confirmation dialog and the dropdown were screenshotted mid-animation; confirm they look right at rest.
+
+## Next steps, in order
+
+1. Create the GitHub repo `what` (owner's account) and push this history. Visibility is the owner's choice; the README assumes it will be public eventually.
+2. Create a Deepgram account and key, fill in `.env`, run `npm run dev`, and work through item 1 above on localhost.
+3. Build and run with Docker Compose on the home server behind the existing reverse proxy. The owner is considering the domain `whattheapp.app`.
+4. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
+5. Create his account, add family names under Settings → Names and words to get right.
+
+## Decisions already made (and why)
+
+- One Nuxt app with Nitro API, not separate services: one container, no CORS.
+- Deepgram first: largest no-card credit (about $200, no expiry at the time of writing). Token minting instead of relaying audio: less code, lower latency.
+- Username/password with admin-created accounts: no public sign-up because every account spends the owner's speech credit.
+- SQLite via `node:sqlite`: no native module to compile in the image.
+- Retention options fixed at 6h, 12h, 1d, 7d, 30d; default 7d; chosen per user in Settings.
+- Captions auto-pause after 10 minutes without speech, to avoid draining credit if left running.
+
+## Known gaps and ideas
+
+- **Provider adapter.** The plan was to compare Deepgram with AssemblyAI Universal-Streaming and Soniox on real conversations. Deepgram specifics currently live in `server/api/stt/token.post.ts` and `onMessage()` in `useCaptions.ts`; extract an interface before adding a second provider.
+- Unsaved lines are queued in memory only; a page reload while offline loses them. Consider persisting the queue.
+- No automated tests. The curl and Playwright checks above would make a good first suite.
+- The daily cap trusts the browser's heartbeats. Server-side metering would need the audio relayed through the backend.
+- No export of a conversation (copy or share) yet.
+- A screen that shows only the latest sentence in very large type might suit a phone held at arm's length.

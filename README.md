@@ -1,2 +1,183 @@
-# what
-This app is a self-hosted web app that transcribes audio for people with hearing loss.
+# What?
+
+Live captions for conversations, for people who are hard of hearing. Open it on a phone, tablet or computer, press **Start**, and read what people are saying. Words appear as they are spoken and are corrected as the sentence takes shape.
+
+- Runs in the browser and installs to the home screen (PWA). No app store.
+- Each person has their own account and sees only their own conversations.
+- Saved history with search, kept for 6 hours, 12 hours, 1 day, 7 days or 30 days (each person chooses). Text only; audio is never stored.
+- A "Save" switch on the caption screen for conversations that should not be kept.
+- Shows who is speaking: people with an account can teach it their voice and are shown by name; other voices are Speaker 1, Speaker 2 and so on. Can be switched off.
+- Adjustable text size and a microphone picker.
+- Self-hosted with Docker Compose. Speech recognition runs **on your own machine** (NVIDIA Parakeet, no cloud service, no account), or through [Deepgram](https://deepgram.com) with your own API key if you prefer.
+
+## How it works
+
+There are two ways to turn speech into text. Choose one with `STT_PROVIDER` in `.env`.
+
+**Local (default in `.env.example`).** Conversations never leave your machine.
+
+```
+browser ──(microphone audio)──▶ What? server ──▶ speech container (Parakeet) on the same machine
+browser ◀──(text)────────────── What? server ◀──
+browser ──(finished sentences)──▶ What? server ──▶ SQLite file
+```
+
+The speech container is not reachable from outside; the What? server relays audio to it for signed-in users only. Audio is held in memory for the sentence being recognised and is never written to disk. Text appears roughly half a second behind speech on a mid-range NVIDIA GPU. The default model understands English; `STT_MODEL=nemo-parakeet-tdt-0.6b-v3` covers 25 European languages. The "names and words to get right" list is not available in this mode yet.
+
+**Who is speaking (local mode).** For each sentence the speech container also computes a voiceprint: 256 numbers describing the sound of the voice. The What? server compares it with the voiceprints of people who have taught it their voice (Settings → Who is speaking → Teach What? my voice, about a minute of reading aloud) and labels the line with their name. Voices it does not know are grouped as Speaker 1, 2, 3 for that session only and nothing about them is kept. A person's voiceprint is used for their own captions, and for other people's only if they turn on "Recognise my voice on other people's devices". Voiceprints are biometric data: they are stored in the database, never sent to a browser, and deleted with "Forget my voice" or with the account. Very short remarks ("yes", "what?") carry too little voice to label and are shown with the line in progress; two people talking at once get one label.
+
+**Deepgram (cloud).** No GPU needed, but audio is sent to Deepgram. Speakers are numbered, not named.
+
+```
+browser ──(sign-in cookie)──▶ What? server ──(API key)──▶ Deepgram: "give me a 60-second token"
+browser ──(60-second token, microphone audio)──────────▶ Deepgram: live transcription
+```
+
+The Deepgram API key stays on the server. Audio goes directly from the browser to Deepgram; the What? server never handles it.
+
+## The two containers
+
+| | `what` (the app) | `stt` (speech recognition) |
+|---|---|---|
+| What it does | Serves the interface, signs people in, stores history, and relays audio to `stt` | Turns a stream of audio into text. Knows nothing about users or history |
+| Built from | [`Dockerfile`](Dockerfile) (Node 22, Nuxt) | [`stt/Dockerfile`](stt/Dockerfile) (Python 3.12, ONNX Runtime) |
+| Needed | Always | Only with `STT_PROVIDER=local`. Started by the `gpu` or `cpu` Compose profile |
+| Hardware | Any small machine | NVIDIA GPU recommended (about 3.5 GB of GPU memory); CPU works, more slowly |
+| Port | 3000, published on `127.0.0.1` for your reverse proxy | 8000, on the private Compose network. Also published on `127.0.0.1` for development; never expose it |
+| Stored data | `what-data` volume: the SQLite database (accounts, transcripts, voiceprints) | `stt-models` volume: the downloaded model. No audio, no text |
+| Image size | About 0.3 GB | About 4.5 GB, plus about 2.5 GB of model |
+| Runs as | `node` (uid 1000) | `stt` (uid 1000) |
+| Health check | `GET /api/health` | `GET /health` (reports the model and whether the GPU is in use) |
+
+Only `what` talks to `stt`. A browser never connects to `stt` directly: it opens a WebSocket to `what`, which checks the sign-in and passes the audio along.
+
+### Using the speech container in another project
+
+`stt` does not depend on the rest of What?. Any program that can open a WebSocket and send raw audio can use it for live transcription: another captioning front end, a voice-notes tool, a home-automation voice input.
+
+```bash
+docker build -t what-stt ./stt
+docker run -d --gpus all -p 127.0.0.1:8000:8000 -v stt-models:/models what-stt
+```
+
+Connect to `ws://127.0.0.1:8000/ws` and:
+
+- **Send** binary frames of 16 kHz, mono, signed 16-bit little-endian PCM, in pieces of any size (100 ms works well), at the speed it is spoken.
+- **Receive** JSON text frames:
+  - `{"type": "ready"}` once, when the connection opens
+  - `{"type": "interim", "text": "..."}` the current sentence so far; each one replaces the last
+  - `{"type": "final", "text": "...", "voiced": 2.4, "level": -27.1}` the finished sentence, sent after a pause in speech, with the seconds of speech in it and its loudness in dBFS. An empty `text` means a noise was heard and discarded: clear any interim text
+- **Telling voices apart:** connect to `/ws?speakers=1` and each `final` with at least one second of speech also has `"embedding"`: 256 numbers of unit length. Two embeddings from the same voice have a dot product of roughly 0.5 to 0.9, from different voices below 0.4. The container keeps none of them and does not know who anyone is; storing and matching is up to the caller ([`server/utils/voice.ts`](server/utils/voice.ts) shows how What? does it)
+
+```python
+import asyncio, json, wave
+from websockets.asyncio.client import connect
+
+async def main():
+    pcm = wave.open("speech-16k-mono.wav", "rb").readframes(10**9)
+    async with connect("ws://127.0.0.1:8000/ws") as ws:
+        async def send():
+            for i in range(0, len(pcm), 3200):      # 100 ms pieces
+                await ws.send(pcm[i:i + 3200])
+                await asyncio.sleep(0.1)
+        asyncio.create_task(send())
+        async for message in ws:
+            print(json.loads(message))
+
+asyncio.run(main())
+```
+
+Things to know before building on it:
+
+- **It has no sign-in and no encryption.** Anyone who can reach the port can use it. Keep it on a private network and put your own authenticated server in front, as What? does.
+- It expects live speech. It is not a file-transcription service, and it has no timestamps.
+- Voice embeddings identify people. Treat them as personal data and do not pass them to browsers.
+- Recognition requests are handled one at a time, so several simultaneous streams share the GPU and each gets a little slower.
+- Settings are environment variables: `STT_MODEL`, `STT_DEVICE` (`auto`, `cuda`, `cpu`), `STT_PORT`, `STT_END_SILENCE_MS` (pause that ends a sentence, default 600), `STT_MAX_UTTERANCE_S` (default 20), `STT_INTERIM_EVERY_S` (default 0.5), `STT_SPEAKERS` (`0` leaves the voice model unloaded).
+- The message format may still change while What? is below version 1.0.
+
+## Run it
+
+Requirements: Docker with Compose, and a hostname with HTTPS (browsers only allow microphone access over HTTPS or on `localhost`). For local speech, an NVIDIA GPU with about 4 GB of free memory and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) (Docker Desktop on Windows includes GPU support through WSL 2). Without a GPU it runs on the CPU, more slowly.
+
+```bash
+git clone <this repo> what && cd what
+cp .env.example .env
+# edit .env: NUXT_APP_SECRET, ADMIN_PASSWORD
+
+docker compose --profile gpu up -d --build   # local speech on an NVIDIA GPU
+docker compose --profile cpu up -d --build   # local speech without a GPU
+```
+
+The first start downloads the speech model (about 2.5 GB) into a Docker volume; `docker compose logs -f stt` shows when it is ready.
+
+To use Deepgram instead, set `STT_PROVIDER=deepgram` and `DEEPGRAM_API_KEY` in `.env` and run `docker compose up -d --build`.
+
+Then choose one way to serve it over HTTPS:
+
+- **Your own reverse proxy:** forward your hostname to `127.0.0.1:3000` (the port is `PORT` in `.env`). With local speech the proxy must pass WebSockets through (`/api/stt/stream`); most do by default.
+- **Bundled proxy:** set `DOMAIN` in `.env`, point its DNS at the machine, open ports 80 and 443, and run `docker compose --profile https up -d --build`. Caddy obtains the certificate automatically.
+
+Sign in with `ADMIN_USERNAME` / `ADMIN_PASSWORD`. Add other people under **People**. To try it on the same machine without HTTPS, open `http://localhost:3000`.
+
+## Configuration
+
+Everything is set in `.env`. See [.env.example](.env.example) for the full list with explanations.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `NUXT_APP_SECRET` | yes | Seals the sign-in cookie. 32+ characters (`openssl rand -base64 32`). |
+| `STT_PROVIDER` | no | `local` or `deepgram`. Default `deepgram` when unset; `.env.example` sets `local`. |
+| `STT_MODEL` | no | Local speech model. Default `nemo-parakeet-tdt-0.6b-v2` (English). |
+| `STT_URL` | no | Address of the local speech service. Default `ws://stt:8000/ws`. |
+| `DEEPGRAM_API_KEY` | Deepgram only | Server-side key used to mint short-lived browser tokens. Needs the Member role or higher. |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | first start | Creates the first account when the database is empty. Password 10+ characters. |
+| `DAILY_MINUTES_PER_USER` | no | Per-person daily captioning cap, Deepgram only. Default 240, `0` for no cap. |
+| `DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE` | no | Default `nova-3`, `en`. |
+| `PORT` | no | Host port. Default 3000. |
+| `DOMAIN` | bundled proxy only | Public hostname for Caddy. |
+
+## Accounts and security
+
+- There is no public sign-up. Admins create accounts; anyone with an account uses your GPU or your Deepgram balance.
+- Passwords are hashed with scrypt. Sessions are sealed, HTTP-only, secure cookies that last 90 days and renew on use.
+- Changing or resetting a password signs that person out everywhere.
+- Voiceprints are stored only for people who taught What? their own voice while signed in. No one can enroll someone else, and no endpoint returns a voiceprint.
+- Every history query is scoped to the signed-in user. Admins cannot read other people's transcripts through the app. Anyone with access to the server's data volume can read the SQLite file, so protect the host.
+- Sign-in attempts are rate limited (8 per 15 minutes per address and per username).
+- The daily cap relies on the browser reporting its captioning time. It protects against a device left running, not against a determined account holder. Set a spending limit in the Deepgram console as well.
+
+## Data and backups
+
+All data is one SQLite file in the `what-data` volume (`/data/what.sqlite`). A cleanup job runs every 15 minutes and deletes transcript text older than each person's retention setting. Shortening the setting deletes older text immediately.
+
+Back up:
+
+```bash
+docker compose exec what node -e "new (require('node:sqlite').DatabaseSync)('/data/what.sqlite').exec(\"VACUUM INTO '/data/backup.sqlite'\")"
+docker compose cp what:/data/backup.sqlite ./backup.sqlite
+```
+
+## Privacy
+
+Captions contain other people's words, and voice labels recognise people by their voice. In some places a voiceprint is legally protected biometric data that needs the person's consent; that is why each person enrolls themselves. Tell people when you are using it, use the Save switch for private conversations, and check the recording and consent rules where you live. With local speech, audio stays on your machine and is discarded as soon as it has been recognised. With Deepgram, audio is processed by Deepgram under your account and its data policy.
+
+## Develop
+
+```bash
+npm install
+cp .env.example .env   # fill in
+npm run dev            # http://localhost:3000
+npm run build && npm start
+```
+
+Requires Node 22.13 or newer (uses the built-in `node:sqlite`).
+
+- `app/` — the interface (Nuxt 4 single-page app, Nuxt UI). Live caption logic is in `app/composables/useCaptions.ts`.
+- `server/api/` — the API. `server/utils/` — database, auth and usage helpers. `server/plugins/startup.ts` — first-run admin and cleanup job.
+- `stt/` — the local speech container (Python, ONNX Runtime). For `npm run dev`, start it with `docker compose --profile gpu up -d stt` and set `STT_URL=ws://127.0.0.1:8000/ws`.
+- `shared/` — types and retention options used by both sides.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,79 @@
+# What? — live captions with history.
+#
+#   cp .env.example .env    # then fill it in
+#   docker compose up -d --build
+#
+# The microphone only works over HTTPS (or on http://localhost). Either put
+# your own reverse proxy in front of port ${PORT}, or set DOMAIN in .env and
+# start the bundled one:  docker compose --profile https up -d --build
+
+services:
+  what:
+    build: .
+    image: what:latest
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: 3000
+      DATA_DIR: /data
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      - what-data:/data
+
+  # Local speech recognition (STT_PROVIDER=local in .env). Conversations never
+  # leave this machine. Start with one of:
+  #   docker compose --profile gpu up -d --build    # NVIDIA GPU (recommended)
+  #   docker compose --profile cpu up -d --build    # no GPU: slower
+  # The first start downloads the speech model (about 2.5 GB) into a volume.
+  stt: &stt
+    profiles: ["gpu"]
+    build: ./stt
+    image: what-stt:latest
+    restart: unless-stopped
+    environment:
+      STT_MODEL: ${STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+    networks:
+      default:
+        aliases: [stt]
+    ports:
+      # Only for `npm run dev` on the host; the app container uses the private network.
+      - "127.0.0.1:${STT_PORT:-8000}:8000"
+    volumes:
+      - stt-models:/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  stt-cpu:
+    <<: *stt
+    profiles: ["cpu"]
+    environment:
+      STT_MODEL: ${STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+      STT_DEVICE: cpu
+    deploy: {}
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [what]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  what-data:
+  stt-models:
+  caddy-data:
+  caddy-config:
