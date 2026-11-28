@@ -10,6 +10,7 @@ Read `README.md` for the user-facing description and `HANDOFF.md` for current st
 - `npm run dev` — dev server on :3000, reads `.env`
 - `npm run build` — production build to `.output/`
 - `npm start` — run the build, reads `.env` if present
+- CI (`.github/workflows/ci.yml`): tests on every push and pull request; images published to `ghcr.io/ikluhsman/what` and `ghcr.io/ikluhsman/what-stt` from `main` (`:main`) and from `v*` tags. `docker compose` uses those names, so `--build` tags a local build with them and `pull` fetches the published ones.
 - `docker compose --profile gpu up -d --build` — the supported way to run it with local speech (`--profile cpu` without an NVIDIA GPU; no profile for Deepgram only)
 
 - `npm test` — unit tests, then build, then API tests (seconds; run this after any server change)

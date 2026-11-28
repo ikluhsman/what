@@ -1,7 +1,8 @@
 # What? — live captions with history.
 #
 #   cp .env.example .env    # then fill it in
-#   docker compose up -d --build
+#   docker compose --profile gpu pull          # the published images, or
+#   docker compose --profile gpu up -d --build # build them here
 #
 # The microphone only works over HTTPS (or on http://localhost). Either put
 # your own reverse proxy in front of port ${PORT}, or set DOMAIN in .env and
@@ -10,7 +11,7 @@
 services:
   what:
     build: .
-    image: what:latest
+    image: ghcr.io/ikluhsman/what:${IMAGE_TAG:-main}
     restart: unless-stopped
     env_file: .env
     environment:
@@ -32,7 +33,7 @@ services:
   stt: &stt
     profiles: ["gpu"]
     build: ./stt
-    image: what-stt:latest
+    image: ghcr.io/ikluhsman/what-stt:${IMAGE_TAG:-main}
     restart: unless-stopped
     environment:
       STT_MODEL: ${STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}

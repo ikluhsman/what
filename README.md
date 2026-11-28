@@ -48,6 +48,7 @@ The Deepgram API key stays on the server. Audio goes directly from the browser t
 | | `what` (the app) | `stt` (speech recognition) |
 |---|---|---|
 | What it does | Serves the interface, signs people in, stores history, and relays audio to `stt` | Turns a stream of audio into text. Knows nothing about users or history |
+| Image | `ghcr.io/ikluhsman/what` | `ghcr.io/ikluhsman/what-stt` |
 | Built from | [`Dockerfile`](Dockerfile) (Node 22, Nuxt) | [`stt/Dockerfile`](stt/Dockerfile) (Python 3.12, ONNX Runtime) |
 | Needed | Always | Only with `STT_PROVIDER=local`. Started by the `gpu` or `cpu` Compose profile |
 | Hardware | Any small machine | NVIDIA GPU recommended (about 3.5 GB of GPU memory); CPU works, more slowly |
@@ -64,9 +65,10 @@ Only `what` talks to `stt`. A browser never connects to `stt` directly: it opens
 `stt` does not depend on the rest of What?. Any program that can open a WebSocket and send raw audio can use it for live transcription: another captioning front end, a voice-notes tool, a home-automation voice input.
 
 ```bash
-docker build -t what-stt ./stt
-docker run -d --gpus all -p 127.0.0.1:8000:8000 -v stt-models:/models what-stt
+docker run -d --gpus all -p 127.0.0.1:8000:8000 -v stt-models:/models ghcr.io/ikluhsman/what-stt:main
 ```
+
+Leave out `--gpus all` to run it on the CPU. To build it yourself instead: `docker build -t what-stt ./stt`.
 
 Connect to `ws://127.0.0.1:8000/ws` and:
 
@@ -110,15 +112,20 @@ Things to know before building on it:
 Requirements: Docker with Compose, and a hostname with HTTPS (browsers only allow microphone access over HTTPS or on `localhost`). For local speech, an NVIDIA GPU with about 4 GB of free memory and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) (Docker Desktop on Windows includes GPU support through WSL 2). Without a GPU it runs on the CPU, more slowly.
 
 ```bash
-git clone <this repo> what && cd what
+git clone https://github.com/ikluhsman/what.git && cd what
 cp .env.example .env
 # edit .env: NUXT_APP_SECRET, ADMIN_PASSWORD
 
-docker compose --profile gpu up -d --build   # local speech on an NVIDIA GPU
-docker compose --profile cpu up -d --build   # local speech without a GPU
+# Either fetch the published images ...
+docker compose --profile gpu pull
+docker compose --profile gpu up -d
+# ... or build them on this machine
+docker compose --profile gpu up -d --build
 ```
 
-The first start downloads the speech model (about 2.5 GB) into a Docker volume; `docker compose logs -f stt` shows when it is ready.
+Use `--profile cpu` instead of `--profile gpu` on a machine without an NVIDIA GPU. The first start downloads the speech model (about 2.5 GB) into a Docker volume; `docker compose logs -f stt` shows when it is ready.
+
+The published images are `ghcr.io/ikluhsman/what` (the app) and `ghcr.io/ikluhsman/what-stt` (the speech container), built for 64-bit Intel/AMD. `IMAGE_TAG` in `.env` chooses which: `main` is the newest build, a version number such as `0.2.0` stays where it is. To update: `docker compose --profile gpu pull && docker compose --profile gpu up -d`.
 
 To use Deepgram instead, set `STT_PROVIDER=deepgram` and `DEEPGRAM_API_KEY` in `.env` and run `docker compose up -d --build`.
 
@@ -225,7 +232,15 @@ None of them except `test:speech` needs a GPU, a speech model or a microphone, a
 | `stt/tests` | Cutting audio into sentences, interim requests, what each message contains, voiceprints | Python `unittest` inside the `what-stt` image, with a scripted voice-activity detector; the recognition model is never loaded |
 | `tests/speech` | That real speech comes back as the right words, and that one speaker's sentences have matching voiceprints | A public-domain recording played into the running container. `STT_TEST_EXPECT_DEVICE=cuda npm run test:speech` also fails if it has fallen back to the CPU |
 
-`npm run test:stt` needs the image built first (`docker compose --profile gpu build stt`); it mounts the current `stt/server.py` over the one in the image.
+`npm run test:stt` needs the speech image (`docker compose --profile gpu build stt`, or `pull`); it mounts the current `stt/server.py` over the one in the image.
+
+### Continuous integration and releases
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the unit, API and browser tests on every push and pull request, runs the speech container's tests as a stage of its image build (`docker build --target test stt`), and builds both images. From `main` it publishes them as `:main` and `:sha-<commit>`. Pushing a tag such as `v0.2.0` publishes `:0.2.0`, `:0.2` and `:latest`:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
 
 - `app/` — the interface (Nuxt 4 single-page app, Nuxt UI). Live caption logic is in `app/composables/useCaptions.ts`.
 - `server/api/` — the API. `server/utils/` — database, auth and usage helpers. `server/plugins/startup.ts` — first-run admin and cleanup job.

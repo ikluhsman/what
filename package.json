@@ -13,7 +13,7 @@
     "test:unit": "vitest run tests/unit",
     "test:api": "nuxt build && vitest run tests/api",
     "test:e2e": "nuxt build && playwright test",
-    "test:stt": "docker run --rm -v \"$PWD/stt/server.py:/app/server.py:ro\" -v \"$PWD/stt/tests:/app/tests:ro\" --entrypoint python ${STT_IMAGE:-what-stt:latest} -m unittest discover -s tests",
+    "test:stt": "docker run --rm -v \"$PWD/stt/server.py:/app/server.py:ro\" -v \"$PWD/stt/tests:/app/tests:ro\" --entrypoint python ${STT_IMAGE:-ghcr.io/ikluhsman/what-stt:main} -m unittest discover -s tests",
     "test:speech": "STT_TEST_URL=${STT_TEST_URL:-ws://127.0.0.1:8000/ws} vitest run tests/speech",
     "test:all": "vitest run tests/unit && nuxt build && vitest run tests/api && playwright test && npm run test:stt"
   },
