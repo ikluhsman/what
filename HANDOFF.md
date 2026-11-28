@@ -26,6 +26,17 @@ The owner does not want conversations leaving the network, so local speech is no
 - Known limits: utterances with under a second of speech get no label and join the line in progress, so a quick "yes" from someone else can appear under the previous speaker. A new voice needs one utterance of two seconds before it gets a number. Overlapping speech gets one label. The label is the username; there is no separate display name yet.
 - In local mode the "Names and words to get right" setting is hidden because it has no effect there.
 
+### Live sharing (built 2026-11-28, owner's request)
+
+- One device listens; people the owner switches on in the cast menu read the same captions on their own devices ("Show them here" banner, or the cast menu). Readers use no microphone. Each reader's device saves to the reader's own history.
+- Checked with three accounts in two headless browsers: the reader saw the same lines and interim text as the source and they were saved to the reader's history; an account not shared with saw no banner and its WebSocket was refused (403); when the source stopped the reader showed "Waiting"; when sharing was switched off the reader was disconnected with a notice.
+- Not yet checked: two real phones; a reader on a poor connection; the reader's screen staying awake for a long conversation.
+- Limits: local speech only (the Deepgram path does not pass through the server). Every account can see the usernames of the others in the cast menu. The caption screen polls `/api/live` every 6 seconds, so the banner can take that long to appear. No "always show X's captions automatically" option yet, which might suit the father better than a banner.
+
+### On the back burner: second-microphone merge (owner's idea)
+
+Let a reader's device listen as well, and merge the two transcripts so that each sentence comes from whichever microphone heard it better. Sketch: both streams reach the same server, so sentences share a clock; match sentences that overlap in time, keep the louder (or more confident) one, keep sentences only one microphone caught, and take the speaker label from the better copy. Show the fastest version live and write the merged version to history. Risks: sentence boundaries differ between microphones, and a failed match shows a line twice. Needs real two-phone recordings to tune, so do it after simple sharing has been tried on two phones.
+
 ## Not yet checked
 
 1. **Real Deepgram end to end** (only if Deepgram is used). The token grant call and the live message shapes are written from the current docs but have not run against the real service. Check: token minting with a real key, interim/final behaviour, `diarize`, `keyterm`, `utterance_end_ms`, and reconnection after a network drop.

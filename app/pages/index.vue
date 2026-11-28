@@ -8,12 +8,40 @@ const listening = computed(() => cap.status.value !== 'idle')
 const speakers = computed(() => new Set(cap.lines.value.filter(l => hasSpeaker(l)).map(l => speakerKey(l))))
 const showSpeakers = computed(() => speakers.value.size > 1 || cap.lines.value.some(l => l.speakerName))
 
+const watching = computed(() => cap.watching.value)
 const statusLabel = computed(() => ({
   idle: 'Stopped',
   connecting: 'Starting…',
   listening: 'Listening',
-  reconnecting: 'Reconnecting…'
+  reconnecting: 'Reconnecting…',
+  watching: watching.value?.live ? `Showing ${watching.value.username}'s captions` : `Waiting for ${watching.value?.username} to start`
 }[cap.status.value]))
+
+// --- live sharing: who can read my captions, and whose I can read ---
+interface Person { id: number, username: string, iShareWith: boolean, sharesWithMe: boolean, live: boolean, watchingMe: boolean }
+const toast = useToast()
+const live = ref<{ available: boolean, people: Person[] }>({ available: false, people: [] })
+const sharedWithMe = computed(() => live.value.people.filter(p => p.sharesWithMe))
+const liveNow = computed(() => sharedWithMe.value.filter(p => p.live))
+const watchingMe = computed(() => live.value.people.filter(p => p.watchingMe).map(p => p.username))
+let liveTimer: ReturnType<typeof setInterval> | undefined
+
+async function loadLive() {
+  if (document.visibilityState !== 'visible') return
+  try { live.value = await $fetch('/api/live') }
+  catch { /* keep what we have; the next tick retries */ }
+}
+
+async function setShare(person: Person, on: boolean) {
+  try {
+    await $fetch('/api/live/share', { method: 'PUT', body: { userId: person.id, on } })
+    toast.add({ title: on ? `${person.username} can now read your captions while you are captioning.` : `${person.username} can no longer read your captions.` })
+  }
+  catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Could not save.'), color: 'error' })
+  }
+  await loadLive()
+}
 
 const micItems = computed(() => [
   { label: 'Default microphone', value: 'default' },
@@ -42,7 +70,10 @@ watch([() => cap.lines.value.length, () => cap.lines.value.at(-1)?.text, cap.int
 onMounted(() => {
   cap.refreshDevices()
   nextTick(toBottom)
+  loadLive()
+  liveTimer = setInterval(loadLive, 6000)
 })
+onBeforeUnmount(() => clearInterval(liveTimer))
 </script>
 
 <template>
@@ -60,7 +91,8 @@ onMounted(() => {
         >
           <UIcon name="i-lucide-captions" class="size-14" />
           <p class="max-w-md text-xl">
-            {{ listening ? 'Listening. Words will appear here as people speak.' : 'Press Start and set the device near whoever is talking.' }}
+            <template v-if="watching">{{ watching.live ? `Showing ${watching.username}'s captions. Words will appear here as people speak.` : `Waiting for ${watching.username} to press Start on their device.` }}</template>
+            <template v-else>{{ listening ? 'Listening. Words will appear here as people speak.' : 'Press Start and set the device near whoever is talking.' }}</template>
           </p>
         </div>
 
@@ -104,6 +136,17 @@ onMounted(() => {
       @update:open="cap.notice.value = ''"
     />
 
+    <UAlert
+      v-for="person in (listening ? [] : liveNow)"
+      :key="person.id"
+      class="mx-3 mb-2"
+      color="primary"
+      variant="subtle"
+      icon="i-lucide-cast"
+      :title="`${person.username} is sharing captions with you.`"
+      :actions="[{ label: 'Show them here', size: 'xl', onClick: () => { cap.watch(person) } }]"
+    />
+
     <footer class="shrink-0 border-t border-default px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <div class="mx-auto flex max-w-5xl flex-wrap items-center gap-x-3 gap-y-2">
         <UButton
@@ -120,12 +163,13 @@ onMounted(() => {
           <span
             class="inline-block size-2.5 rounded-full"
             :class="{
-              'bg-success animate-pulse': cap.status.value === 'listening',
-              'bg-warning animate-pulse': cap.status.value === 'connecting' || cap.status.value === 'reconnecting',
+              'bg-success animate-pulse': cap.status.value === 'listening' || (cap.status.value === 'watching' && watching?.live),
+              'bg-warning animate-pulse': cap.status.value === 'connecting' || cap.status.value === 'reconnecting' || (cap.status.value === 'watching' && !watching?.live),
               'bg-muted': cap.status.value === 'idle'
             }"
           />
           {{ statusLabel }}
+          <UBadge v-if="cap.status.value === 'listening' && watchingMe.length" color="primary" variant="subtle" icon="i-lucide-cast" :label="`Also showing for ${watchingMe.join(', ')}`" />
         </div>
 
         <div class="ml-auto flex items-center gap-1">
@@ -144,6 +188,43 @@ onMounted(() => {
                 <p v-if="!cap.devices.value.length" class="text-xs text-muted">
                   Microphone names appear after you press Start and allow access.
                 </p>
+              </div>
+            </template>
+          </UPopover>
+
+          <UPopover v-if="live.available">
+            <UButton icon="i-lucide-cast" :color="live.people.some(p => p.iShareWith) ? 'primary' : 'neutral'" variant="ghost" size="lg" aria-label="Share captions live" />
+            <template #content>
+              <div class="max-h-[70dvh] w-80 space-y-4 overflow-y-auto p-4">
+                <div class="space-y-2">
+                  <p class="font-medium">Show my captions on someone else's device</p>
+                  <p class="text-sm text-muted">While you are captioning, the people you switch on here can read along on their own phone or tablet. Someone who joins late sees the last few lines. Nothing is shown to them when you are not captioning.</p>
+                  <p v-if="!live.people.length" class="text-sm text-muted">There are no other people on this server yet.</p>
+                  <USwitch
+                    v-for="person in live.people"
+                    :key="person.id"
+                    :model-value="person.iShareWith"
+                    size="lg"
+                    :label="person.username"
+                    :description="person.watchingMe ? 'Reading along now' : undefined"
+                    @update:model-value="(on: boolean) => setShare(person, on)"
+                  />
+                </div>
+                <div v-if="sharedWithMe.length" class="space-y-2 border-t border-default pt-3">
+                  <p class="font-medium">Read someone else's captions here</p>
+                  <UButton
+                    v-for="person in sharedWithMe"
+                    :key="person.id"
+                    block
+                    size="lg"
+                    color="neutral"
+                    variant="soft"
+                    icon="i-lucide-cast"
+                    :label="person.live ? `${person.username} (captioning now)` : person.username"
+                    :disabled="watching?.id === person.id"
+                    @click="cap.watch(person)"
+                  />
+                </div>
               </div>
             </template>
           </UPopover>

@@ -30,6 +30,7 @@ Node 22.13+ is required (`node:sqlite`). There is no test suite or linter yet.
 ## Rules to keep
 
 - Every query on `conversations` or `segments` must filter by the signed-in `user_id`. Admin endpoints must never return transcript text.
+- **Live sharing (local only):** the relay publishes each interim/final message of a `live` session to `server/utils/live.ts`, an in-memory hub keyed by the owner's user id (last 40 finals kept for late joiners, cleared when the owner stops). Readers connect to `server/routes/api/live/watch.ts` with a ticket from `/api/live/ticket`; `live_shares(owner_id, viewer_id)` is the permission and is checked on upgrade. `useCaptions.watch()` puts a device in `watching` status: same line logic and history saving, no microphone. `/api/live` (polled by the caption screen) lists people, shares and who is live.
 - Voiceprints never leave the server: not to browsers, not in logs, not through admin endpoints. A person can only enroll their own voice. Other accounts' captions may use a voiceprint only when its `shared` flag is set.
 - New columns on existing tables go in `ADDED_COLUMNS` in `server/utils/db.ts` (SQLite has no ADD COLUMN IF NOT EXISTS).
 - Never send `DEEPGRAM_API_KEY` to the browser or log it. Never store audio: in local mode it passes through the relay and the speech container in memory only.

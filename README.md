@@ -7,6 +7,7 @@ Live captions for conversations, for people who are hard of hearing. Open it on 
 - Saved history with search, kept for 6 hours, 12 hours, 1 day, 7 days or 30 days (each person chooses). Text only; audio is never stored.
 - A "Save" switch on the caption screen for conversations that should not be kept.
 - Shows who is speaking: people with an account can teach it their voice and are shown by name; other voices are Speaker 1, Speaker 2 and so on. Can be switched off.
+- Live sharing: one device listens while the people you choose read the same captions on their own phone or tablet, for example a relative carrying the phone around the room. (Local speech only.)
 - Adjustable text size and a microphone picker.
 - Self-hosted with Docker Compose. Speech recognition runs **on your own machine** (NVIDIA Parakeet, no cloud service, no account), or through [Deepgram](https://deepgram.com) with your own API key if you prefer.
 
@@ -25,6 +26,8 @@ browser ──(finished sentences)──▶ What? server ──▶ SQLite file
 The speech container is not reachable from outside; the What? server relays audio to it for signed-in users only. Audio is held in memory for the sentence being recognised and is never written to disk. Text appears roughly half a second behind speech on a mid-range NVIDIA GPU. The default model understands English; `STT_MODEL=nemo-parakeet-tdt-0.6b-v3` covers 25 European languages. The "names and words to get right" list is not available in this mode yet.
 
 **Who is speaking (local mode).** For each sentence the speech container also computes a voiceprint: 256 numbers describing the sound of the voice. The What? server compares it with the voiceprints of people who have taught it their voice (Settings → Who is speaking → Teach What? my voice, about a minute of reading aloud) and labels the line with their name. Voices it does not know are grouped as Speaker 1, 2, 3 for that session only and nothing about them is kept. A person's voiceprint is used for their own captions, and for other people's only if they turn on "Recognise my voice on other people's devices". Voiceprints are biometric data: they are stored in the database, never sent to a browser, and deleted with "Forget my voice" or with the account. Very short remarks ("yes", "what?") carry too little voice to label and are shown with the line in progress; two people talking at once get one label.
+
+**Live sharing (local mode).** On the caption screen, the cast button lists the other people on the server; switch on the ones who may read your captions. While you are captioning, their caption screen offers "Show them here". Their device shows your captions as they appear and uses no microphone of its own; only one microphone is ever involved. Each reader's device saves what it shows to that reader's own history, under their own Save switch and retention. The server keeps the last 40 lines in memory so that someone joining late has context, and drops them when you stop. Switching a person off disconnects them at once. Everyone with an account can see the usernames of the others in this list.
 
 **Deepgram (cloud).** No GPU needed, but audio is sent to Deepgram. Speakers are numbered, not named.
 
@@ -143,6 +146,7 @@ Everything is set in `.env`. See [.env.example](.env.example) for the full list 
 - Passwords are hashed with scrypt. Sessions are sealed, HTTP-only, secure cookies that last 90 days and renew on use.
 - Changing or resetting a password signs that person out everywhere.
 - Voiceprints are stored only for people who taught What? their own voice while signed in. No one can enroll someone else, and no endpoint returns a voiceprint.
+- Live captions reach another account only while the owner has that person switched on in the sharing list; the check is made when they connect and they are disconnected when it is switched off.
 - Every history query is scoped to the signed-in user. Admins cannot read other people's transcripts through the app. Anyone with access to the server's data volume can read the SQLite file, so protect the host.
 - Sign-in attempts are rate limited (8 per 15 minutes per address and per username).
 - The daily cap relies on the browser reporting its captioning time. It protects against a device left running, not against a determined account holder. Set a spending limit in the Deepgram console as well.

@@ -25,6 +25,7 @@ function drop(peerId: string) {
   const link = links.get(peerId)
   if (!link) return
   links.delete(peerId)
+  if (link.mode === 'live') setLive(link.userId, false)
   try { link.upstream.close() }
   catch { /* already closed */ }
 }
@@ -38,11 +39,11 @@ function ticket(url: string | undefined) {
 }
 
 /** Rewrites one message from the speech container for the browser. */
-function translate(link: Link, raw: string): string {
+function translate(link: Link, raw: string): { data: string, kind: string } {
   let msg: any
   try { msg = JSON.parse(raw) }
-  catch { return raw }
-  if (msg?.type !== 'final') return raw
+  catch { return { data: raw, kind: '' } }
+  if (msg?.type !== 'final') return { data: raw, kind: String(msg?.type || '') }
 
   const vector = toVector(msg.embedding)
   const voiced = Number(msg.voiced) || 0
@@ -55,7 +56,7 @@ function translate(link: Link, raw: string): string {
     if (link.mode === 'enroll') out.enroll = addEnrollmentClip(link.userId, vector, voiced, Number(msg.level))
     else out.verify = { match: !!vector && matchesOwnVoice(link.userId, vector), heard: !!vector }
   }
-  return JSON.stringify(out)
+  return { data: JSON.stringify(out), kind: 'final' }
 }
 
 export default defineWebSocketHandler({
@@ -80,18 +81,24 @@ export default defineWebSocketHandler({
       speakers: mode === 'live' && wantVoices ? new SessionSpeakers(knownVoicesFor(user.id)) : null
     }
     links.set(peer.id, link)
+    if (mode === 'live') setLive(user.id, true)
 
     upstream.onopen = () => {
       for (const chunk of link.backlog) upstream.send(chunk)
       link.backlog = []
     }
     upstream.onmessage = (e) => {
-      if (typeof e.data === 'string') peer.send(translate(link, e.data))
+      if (typeof e.data !== 'string') return
+      const { data, kind } = translate(link, e.data)
+      peer.send(data)
+      // People this person shares with read the same captions as they happen.
+      if (link.mode === 'live' && (kind === 'interim' || kind === 'final')) publish(link.userId, data, kind === 'final')
     }
     upstream.onerror = () => { /* onclose follows */ }
     upstream.onclose = () => {
       if (links.get(peer.id) !== link) return
       links.delete(peer.id)
+      if (link.mode === 'live') setLive(link.userId, false)
       console.error('[what] Local speech service closed the connection or could not be reached.')
       try { peer.close(1013, 'Speech service unavailable') }
       catch { /* peer already gone */ }

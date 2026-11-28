@@ -10,7 +10,7 @@ export interface CaptionLine {
   open: boolean
 }
 
-type Status = 'idle' | 'connecting' | 'listening' | 'reconnecting'
+type Status = 'idle' | 'connecting' | 'listening' | 'reconnecting' | 'watching'
 
 const HEARTBEAT_SECONDS = 30
 const SILENCE_PAUSE_MS = 10 * 60 * 1000
@@ -38,6 +38,9 @@ const saveEnabled = ref(pref('what:save', '1') === '1')
 const fontSize = ref(Number(pref('what:font', '34')) || 34)
 const remainingSeconds = ref<number | null>(null)
 const unsaved = ref(0)
+// Set while this device is showing someone else's live captions instead of
+// using its own microphone. `live` is whether that person is captioning now.
+const watching = ref<{ id: number, username: string, live: boolean } | null>(null)
 
 let stream: MediaStream | null = null
 let recorder: MediaRecorder | null = null
@@ -144,6 +147,11 @@ function onMessage(raw: string) {
   try { msg = JSON.parse(raw) }
   catch { return }
 
+  if (msg.type === 'live' && watching.value) {
+    watching.value = { ...watching.value, live: !!msg.on }
+    if (!msg.on) { interim.value = ''; clearLineGap(); closeLine() }
+    return
+  }
   if (provider === 'local') {
     onLocalMessage(msg)
     return
@@ -208,7 +216,7 @@ async function acquireWakeLock() {
 }
 
 function onVisibility() {
-  if (wantListening && document.visibilityState === 'visible') acquireWakeLock()
+  if ((wantListening || watching.value) && document.visibilityState === 'visible') acquireWakeLock()
 }
 
 async function refreshDevices() {
@@ -265,6 +273,7 @@ function closeSocket() {
 }
 
 function scheduleReconnect() {
+  if (watching.value) { scheduleWatchReconnect(); return }
   if (!wantListening || reconnectTimer) return
   stopRecorder()
   closeSocket()
@@ -337,7 +346,75 @@ async function connect() {
   }
 }
 
+// --- watching someone else's captions ----------------------------------
+
+function scheduleWatchReconnect() {
+  if (!watching.value || reconnectTimer) return
+  closeSocket()
+  interim.value = ''
+  const delay = Math.min(15000, 500 * 2 ** reconnectAttempts++)
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null
+    if (watching.value) connectWatch()
+  }, delay)
+}
+
+async function connectWatch() {
+  const target = watching.value
+  if (!target) return
+  let grant: { token: string, url: string }
+  try {
+    grant = await $fetch('/api/live/ticket', { method: 'POST' })
+  }
+  catch (err: any) {
+    if (err?.statusCode === 401) { await stop(apiErrorMessage(err)); return }
+    scheduleWatchReconnect()
+    return
+  }
+  if (watching.value?.id !== target.id) return
+  // A refused WebSocket looks the same as a dropped network, so ask first.
+  try {
+    const live = await $fetch<{ people: { id: number, sharesWithMe: boolean }[] }>('/api/live')
+    if (!live.people.some(p => p.id === target.id && p.sharesWithMe)) {
+      await stop(`${target.username} is not sharing captions with you at the moment.`)
+      return
+    }
+  }
+  catch { scheduleWatchReconnect(); return }
+  if (watching.value?.id !== target.id) return
+  const url = new URL(grant.url, location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('token', grant.token)
+  url.searchParams.set('owner', String(target.id))
+  provider = 'local'
+  const ws = new WebSocket(url)
+  socket = ws
+  ws.onopen = () => { reconnectAttempts = 0 }
+  ws.onmessage = e => typeof e.data === 'string' && onMessage(e.data)
+  ws.onerror = () => { /* onclose follows */ }
+  ws.onclose = (e) => {
+    if (socket !== ws) return
+    // Removed by the other person while connected.
+    if (e.code === 1008) stop(`${target.username} is not sharing captions with you at the moment.`)
+    else scheduleWatchReconnect()
+  }
+}
+
+/** Show another person's live captions on this device. */
+async function watch$(target: { id: number, username: string }) {
+  if (wantListening || watching.value) await stop()
+  notice.value = ''
+  watching.value = { ...target, live: false }
+  status.value = 'watching'
+  reconnectAttempts = 0
+  acquireWakeLock()
+  document.addEventListener('visibilitychange', onVisibility)
+  timers = [setInterval(flushSaves, 4000)]
+  await connectWatch()
+}
+
 async function start() {
+  if (watching.value) await stop()
   if (wantListening) return
   notice.value = ''
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined' || typeof AudioWorkletNode === 'undefined') {
@@ -409,6 +486,7 @@ async function start() {
 
 async function stop(message = '') {
   wantListening = false
+  watching.value = null
   timers.forEach(clearInterval)
   timers = []
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
@@ -456,6 +534,8 @@ export function useCaptions() {
     fontSize,
     remainingSeconds: readonly(remainingSeconds),
     unsaved: readonly(unsaved),
+    watching: readonly(watching),
+    watch: watch$,
     start,
     stop,
     changeDevice,
