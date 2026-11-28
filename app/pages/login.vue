@@ -26,6 +26,7 @@ async function submit() {
   <div class="flex h-full items-center justify-center p-4">
     <form class="w-full max-w-sm space-y-5" @submit.prevent="submit">
       <div>
+        <AppLogo class="mb-4 h-20 w-auto" />
         <h1 class="text-4xl font-bold tracking-tight">What?</h1>
         <p class="mt-1 text-muted">Live captions for conversations.</p>
       </div>

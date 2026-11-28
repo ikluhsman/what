@@ -19,7 +19,10 @@ const links = computed(() => {
       v-if="loggedIn && route.path !== '/login'"
       class="flex shrink-0 items-center gap-1 border-b border-default px-3 py-2"
     >
-      <NuxtLink to="/" class="mr-auto text-xl font-bold tracking-tight">What?</NuxtLink>
+      <NuxtLink to="/" class="mr-auto flex items-center gap-2 text-xl font-bold tracking-tight">
+        <AppLogo class="h-7 w-auto" />
+        What?
+      </NuxtLink>
       <UButton
         v-for="link in links"
         :key="link.to"
@@ -33,6 +36,7 @@ const links = computed(() => {
         :aria-label="link.label"
       />
     </header>
+    <InstallPrompt />
     <main class="min-h-0 flex-1">
       <slot />
     </main>
