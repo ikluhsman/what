@@ -96,6 +96,21 @@ export class SessionSpeakers {
   private unknown: { centroid: Float32Array, weight: number }[] = []
   constructor(private known: { name: string, vector: Float32Array }[]) {}
 
+  get hasKnownVoices(): boolean {
+    return this.known.length > 0
+  }
+
+  /** The registered person this sounds like, or null. Does not remember unknown voices. */
+  knownMatch(vector: Float32Array, voicedSeconds: number): string | null {
+    let bestName = ''
+    let bestScore = -1
+    for (const k of this.known) {
+      const score = cosine(vector, k.vector)
+      if (score > bestScore) { bestScore = score; bestName = k.name }
+    }
+    return bestScore >= (voicedSeconds < 2 ? KNOWN_MATCH_SHORT : KNOWN_MATCH) ? bestName : null
+  }
+
   identify(vector: Float32Array, voicedSeconds: number): SpeakerLabel | null {
     let bestName = ''
     let bestScore = -1

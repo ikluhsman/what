@@ -20,11 +20,28 @@ const statusLabel = computed(() => ({
 // --- live sharing: who can read my captions, and whose I can read ---
 interface Person { id: number, username: string, iShareWith: boolean, sharesWithMe: boolean, live: boolean, watchingMe: boolean }
 const toast = useToast()
-const live = ref<{ available: boolean, people: Person[] }>({ available: false, people: [] })
+const live = ref<{ available: boolean, knownVoices: number, people: Person[] }>({ available: false, knownVoices: 0, people: [] })
 const sharedWithMe = computed(() => live.value.people.filter(p => p.sharesWithMe))
 const liveNow = computed(() => sharedWithMe.value.filter(p => p.live))
 const watchingMe = computed(() => live.value.people.filter(p => p.watchingMe).map(p => p.username))
 let liveTimer: ReturnType<typeof setInterval> | undefined
+
+// --- what to listen to: everyone, only voices What? knows, or the television ---
+const LISTEN_MODES = [
+  { value: 'everyone', label: 'Everyone', icon: 'i-lucide-users', hint: 'Captions for everything that is heard.' },
+  { value: 'known', label: 'Known voices', icon: 'i-lucide-user-check', hint: 'Only people who have taught What? their voice. The TV, radio and strangers are left out.' },
+  { value: 'tv', label: 'TV', icon: 'i-lucide-tv', hint: 'Captions for a programme. Nothing is saved to history.' }
+] as const
+const tvMode = computed(() => cap.listenMode.value === 'tv' && !watching.value)
+
+function chooseListen(mode: typeof LISTEN_MODES[number]) {
+  if (mode.value === 'known' && !live.value.knownVoices) {
+    toast.add({ title: 'What? does not know any voices yet.', description: 'Go to Settings, then "Teach What? my voice". After that this will show only the people it knows.', color: 'warning' })
+    return
+  }
+  cap.setListenMode(mode.value)
+  toast.add({ title: mode.label, description: mode.hint })
+}
 
 async function loadLive() {
   if (document.visibilityState !== 'visible') return
@@ -172,9 +189,27 @@ onBeforeUnmount(() => clearInterval(liveTimer))
           <UBadge v-if="cap.status.value === 'listening' && watchingMe.length" color="primary" variant="subtle" icon="i-lucide-cast" :label="`Also showing for ${watchingMe.join(', ')}`" />
         </div>
 
+        <div v-if="live.available && !watching" class="flex rounded-lg border border-default p-0.5" role="radiogroup" aria-label="What to listen to">
+          <UButton
+            v-for="mode in LISTEN_MODES"
+            :key="mode.value"
+            :icon="mode.icon"
+            :label="cap.listenMode.value === mode.value ? mode.label : undefined"
+            :color="cap.listenMode.value === mode.value ? 'primary' : 'neutral'"
+            :variant="cap.listenMode.value === mode.value ? 'soft' : 'ghost'"
+            size="lg"
+            role="radio"
+            :aria-checked="cap.listenMode.value === mode.value"
+            :aria-label="mode.label"
+            :title="mode.hint"
+            @click="chooseListen(mode)"
+          />
+        </div>
+
         <div class="ml-auto flex items-center gap-1">
-          <USwitch v-model="cap.saveEnabled.value" label="Save" size="lg" class="mr-2" />
-          <UBadge v-if="!cap.saveEnabled.value" color="warning" variant="subtle" label="Not saving" class="mr-2 hidden sm:inline-flex" />
+          <USwitch v-if="!tvMode" v-model="cap.saveEnabled.value" label="Save" size="lg" class="mr-2" />
+          <UBadge v-else color="warning" variant="subtle" icon="i-lucide-tv" label="TV is not saved" class="mr-2" />
+          <UBadge v-if="!tvMode && !cap.saveEnabled.value" color="warning" variant="subtle" label="Not saving" class="mr-2 hidden sm:inline-flex" />
 
           <UButton icon="i-lucide-a-arrow-down" color="neutral" variant="ghost" size="lg" aria-label="Smaller text" :disabled="cap.fontSize.value <= 20" @click="cap.fontSize.value = Math.max(20, cap.fontSize.value - 4)" />
           <UButton icon="i-lucide-a-arrow-up" color="neutral" variant="ghost" size="lg" aria-label="Larger text" :disabled="cap.fontSize.value >= 72" @click="cap.fontSize.value = Math.min(72, cap.fontSize.value + 4)" />

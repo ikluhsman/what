@@ -7,19 +7,34 @@
 //   enroll   the "teach my voice" wizard: collects voiceprint clips for POST /api/voice
 //   verify   the wizard's final check: says whether each utterance matches the stored voice
 //
+// Live captions can be narrowed with ?listen=:
+//   everyone (default)  everything that is heard
+//   known               only people whose voice What? knows; a television, the radio and
+//                       strangers are left out
+//   tv                  everything, cut into shorter pieces for unbroken programme speech,
+//                       without speaker labels
+//
 // Voiceprints from the speech container stop here. They are never sent to the browser.
 type Mode = 'live' | 'enroll' | 'verify'
+type Listen = 'everyone' | 'known' | 'tv'
 
 interface Link {
   upstream: WebSocket
   backlog: Uint8Array[]
   userId: number
   mode: Mode
+  listen: Listen
+  labels: boolean
   speakers: SessionSpeakers | null
+  /** known-voices mode: the utterance in progress has been recognised as a known person */
+  utteranceKnown: boolean
+  lastKnownAt: number
 }
 
 const links = new Map<string, Link>()
 const MAX_BACKLOG = 200 // about 20 seconds of audio while the upstream connects
+/** A remark too short to recognise is kept in known-voices mode when it follows a known voice this closely. */
+const SHORT_REPLY_WINDOW_MS = 4000
 
 function drop(peerId: string) {
   const link = links.get(peerId)
@@ -35,28 +50,55 @@ function ticket(url: string | undefined) {
   const userId = appConfig().sttProvider === 'local' ? verifySttToken(params.get('token')) : null
   const user = userId ? findUserById(userId) : undefined
   const mode = params.get('mode')
-  return { user, mode: (mode === 'enroll' || mode === 'verify' ? mode : 'live') as Mode }
+  const listen = params.get('listen')
+  return {
+    user,
+    mode: (mode === 'enroll' || mode === 'verify' ? mode : 'live') as Mode,
+    listen: (listen === 'known' || listen === 'tv' ? listen : 'everyone') as Listen
+  }
 }
 
-/** Rewrites one message from the speech container for the browser. */
-function translate(link: Link, raw: string): { data: string, kind: string } {
+const CLEAR = JSON.stringify({ type: 'final', text: '' }) // tells the browser to drop any interim text
+
+/** Rewrites one message from the speech container for the browser. Null means: send nothing. */
+function translate(link: Link, raw: string): { data: string, kind: string } | null {
   let msg: any
   try { msg = JSON.parse(raw) }
-  catch { return { data: raw, kind: '' } }
-  if (msg?.type !== 'final') return { data: raw, kind: String(msg?.type || '') }
+  catch { return null }
+  const kind = String(msg?.type || '')
+  const text = String(msg?.text || '')
+  const vector = toVector(msg?.embedding)
+  const voiced = Number(msg?.voiced) || 0
 
-  const vector = toVector(msg.embedding)
-  const voiced = Number(msg.voiced) || 0
-  const out: Record<string, unknown> = { type: 'final', text: String(msg.text || '') }
-
-  if (link.mode === 'live') {
-    if (vector && link.speakers) out.speaker = link.speakers.identify(vector, voiced)
+  if (kind === 'interim') {
+    if (link.mode === 'live' && link.listen === 'known') {
+      // Hold the words back until the voice has been recognised.
+      if (!link.utteranceKnown && vector && link.speakers?.knownMatch(vector, voiced)) link.utteranceKnown = true
+      if (!link.utteranceKnown) return null
+    }
+    return { data: JSON.stringify({ type: 'interim', text }), kind }
   }
-  else if (out.text) {
+  if (kind !== 'final') return { data: JSON.stringify({ type: kind }), kind }
+
+  const out: Record<string, unknown> = { type: 'final', text }
+  if (link.mode === 'live') {
+    const label = vector && link.speakers ? link.speakers.identify(vector, voiced) : null
+    if (link.listen === 'known') {
+      const shown = link.utteranceKnown
+      link.utteranceKnown = false
+      const known = !!label && 'name' in label
+      // Too short to recognise: keep it only as a quick reply right after a known voice.
+      const shortReply = !vector && !!text && Date.now() - link.lastKnownAt < SHORT_REPLY_WINDOW_MS
+      if (!known && !shortReply) return shown ? { data: CLEAR, kind } : null
+      if (known) link.lastKnownAt = Date.now()
+    }
+    if (label && link.labels) out.speaker = label
+  }
+  else if (text) {
     if (link.mode === 'enroll') out.enroll = addEnrollmentClip(link.userId, vector, voiced, Number(msg.level))
     else out.verify = { match: !!vector && matchesOwnVoice(link.userId, vector), heard: !!vector }
   }
-  return { data: JSON.stringify(out), kind: 'final' }
+  return { data: JSON.stringify(out), kind }
 }
 
 export default defineWebSocketHandler({
@@ -65,20 +107,27 @@ export default defineWebSocketHandler({
   },
 
   open(peer) {
-    const { user, mode } = ticket(peer.request?.url)
+    const { user, mode, listen } = ticket(peer.request?.url)
     if (!user) { peer.close(1008, 'Sign in required'); return }
 
-    const wantVoices = mode !== 'live' || !!user.voice_labels
+    // Voiceprints are needed for the wizard, for labels, and to pick out known voices.
+    const labels = mode === 'live' && listen !== 'tv' && (!!user.voice_labels || listen === 'known')
+    const wantVoices = mode !== 'live' || labels
     if (mode === 'enroll') beginEnrollment(user.id)
 
-    const upstream = new WebSocket(appConfig().sttUrl + (wantVoices ? '?speakers=1' : ''))
+    const query = [wantVoices ? 'speakers=1' : '', mode === 'live' && listen === 'tv' ? 'profile=tv' : ''].filter(Boolean).join('&')
+    const upstream = new WebSocket(appConfig().sttUrl + (query ? `?${query}` : ''))
     upstream.binaryType = 'arraybuffer'
     const link: Link = {
       upstream,
       backlog: [],
       userId: user.id,
       mode,
-      speakers: mode === 'live' && wantVoices ? new SessionSpeakers(knownVoicesFor(user.id)) : null
+      listen,
+      labels,
+      speakers: labels ? new SessionSpeakers(knownVoicesFor(user.id)) : null,
+      utteranceKnown: false,
+      lastKnownAt: 0
     }
     links.set(peer.id, link)
     if (mode === 'live') setLive(user.id, true)
@@ -89,10 +138,11 @@ export default defineWebSocketHandler({
     }
     upstream.onmessage = (e) => {
       if (typeof e.data !== 'string') return
-      const { data, kind } = translate(link, e.data)
-      peer.send(data)
+      const out = translate(link, e.data)
+      if (!out) return
+      peer.send(out.data)
       // People this person shares with read the same captions as they happen.
-      if (link.mode === 'live' && (kind === 'interim' || kind === 'final')) publish(link.userId, data, kind === 'final')
+      if (link.mode === 'live' && (out.kind === 'interim' || out.kind === 'final')) publish(link.userId, out.data, out.kind === 'final' && out.data !== CLEAR)
     }
     upstream.onerror = () => { /* onclose follows */ }
     upstream.onclose = () => {

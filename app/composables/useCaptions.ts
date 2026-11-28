@@ -10,6 +10,9 @@ export interface CaptionLine {
   open: boolean
 }
 
+/** What the captions pay attention to. 'known' and 'tv' need the local speech service. */
+export type ListenMode = 'everyone' | 'known' | 'tv'
+
 type Status = 'idle' | 'connecting' | 'listening' | 'reconnecting' | 'watching'
 
 const HEARTBEAT_SECONDS = 30
@@ -35,6 +38,7 @@ const interim = ref('')
 const devices = ref<MediaDeviceInfo[]>([])
 const deviceId = ref(pref('what:mic', ''))
 const saveEnabled = ref(pref('what:save', '1') === '1')
+const listenMode = ref<ListenMode>((['everyone', 'known', 'tv'] as const).find(m => m === pref('what:listen', '')) ?? 'everyone')
 const fontSize = ref(Number(pref('what:font', '34')) || 34)
 const remainingSeconds = ref<number | null>(null)
 const unsaved = ref(0)
@@ -61,6 +65,7 @@ let flushing = false
 
 watch(deviceId, v => setPref('what:mic', v))
 watch(saveEnabled, v => setPref('what:save', v ? '1' : '0'))
+watch(listenMode, v => setPref('what:listen', v))
 watch(fontSize, v => setPref('what:font', String(v)))
 
 function currentLine(): CaptionLine | undefined {
@@ -72,7 +77,10 @@ function closeLine() {
   const line = currentLine()
   if (!line) return
   line.open = false
-  if (saveEnabled.value && line.text.trim()) {
+  // Television is never kept in history. A device that is only reading someone
+  // else's captions follows its own Save switch, whatever its own mode says.
+  const keep = saveEnabled.value && (watching.value ? true : listenMode.value !== 'tv')
+  if (keep && line.text.trim()) {
     saveQueue.push({ text: line.text.trim(), speaker: line.speaker, speakerName: line.speakerName, at: line.at })
     unsaved.value = saveQueue.length
   }
@@ -311,6 +319,7 @@ async function connect() {
     const target = new URL(grant.url, location.href)
     target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:'
     target.searchParams.set('token', grant.token)
+    target.searchParams.set('listen', listenMode.value)
     ws = new WebSocket(target)
     ws.binaryType = 'arraybuffer'
   }
@@ -508,6 +517,19 @@ async function stop(message = '') {
   if (!saveQueue.length) conversationId = null
 }
 
+/** Switch between everyone, known voices only, and television. Takes effect at once. */
+function setListenMode(mode: ListenMode) {
+  if (mode === listenMode.value) return
+  clearLineGap()
+  closeLine() // saved or not according to the mode it was spoken in
+  listenMode.value = mode
+  // The mode is part of the connection, so open a new one.
+  if (wantListening && provider === 'local' && !reconnectTimer) {
+    reconnectAttempts = 0
+    scheduleReconnect()
+  }
+}
+
 async function changeDevice(id: string) {
   deviceId.value = id
   if (wantListening) {
@@ -535,6 +557,8 @@ export function useCaptions() {
     remainingSeconds: readonly(remainingSeconds),
     unsaved: readonly(unsaved),
     watching: readonly(watching),
+    listenMode: readonly(listenMode),
+    setListenMode,
     watch: watch$,
     start,
     stop,

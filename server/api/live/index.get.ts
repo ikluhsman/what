@@ -12,6 +12,8 @@ export default defineEventHandler(async (event) => {
   const watching = new Set(watcherIds(user.id))
   return {
     available: appConfig().sttProvider === 'local',
+    // How many voices this person's captions can name (their own and those shared with everyone).
+    knownVoices: knownVoicesFor(user.id).length,
     people: rows.map(r => ({
       id: r.id,
       username: r.username,

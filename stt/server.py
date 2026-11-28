@@ -9,8 +9,12 @@ Protocol (WebSocket, path /ws):
                                                             the finished utterance, seconds of speech
                                                             in it and its loudness in dBFS
 
+With /ws?profile=tv utterances are cut shorter, which suits the unbroken speech
+of a television or radio programme.
+
 With /ws?speakers=1 a final message for an utterance with at least a second of
-speech also carries "embedding": a 256-number voice fingerprint (WeSpeaker
+speech also carries "embedding" (so does an interim message once the utterance
+has a second and a half of speech, so a caller can decide early whose voice it is): a 256-number voice fingerprint (WeSpeaker
 ResNet34) that a caller can compare by cosine similarity to tell voices apart.
 This server keeps no fingerprints and does not know who anyone is.
 
@@ -55,6 +59,12 @@ SPEAKER_PATH = os.environ.get("STT_SPEAKER_MODEL", os.path.join(os.path.dirname(
 SPEAKERS_ENABLED = os.environ.get("STT_SPEAKERS", "1") != "0"
 EMBED_MIN_VOICED_S = 1.0
 EMBED_MAX_S = 12.0
+INTERIM_EMBED_MIN_VOICED_S = 1.5
+
+# Utterance cutting per profile: (pause that ends it, length after which a short pause ends it, hard cut).
+PROFILES = {
+    "tv": (400, 6.0, 12.0),
+}
 
 SPEECH_ON = float(os.environ.get("STT_VAD_ON", "0.5"))          # probability that starts an utterance
 SPEECH_OFF = float(os.environ.get("STT_VAD_OFF", "0.35"))       # below this counts as silence
@@ -157,6 +167,17 @@ def embed(audio: np.ndarray) -> list[float]:
     return [round(float(v), 5) for v in vec]
 
 
+def interim(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
+    out = {"text": transcribe(audio)}
+    if want_embedding and speaker_session is not None and out["text"] and voiced_s >= INTERIM_EMBED_MIN_VOICED_S:
+        try:
+            out["embedding"] = embed(audio)
+            out["voiced"] = round(voiced_s, 2)
+        except Exception as err:  # noqa: BLE001
+            log.warning("Voice fingerprint failed: %s", err)
+    return out
+
+
 def finalize(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
     out = {"text": transcribe(audio), "voiced": round(voiced_s, 2)}
     rms = float(np.sqrt(np.mean(np.square(audio)))) if len(audio) else 0.0
@@ -172,9 +193,11 @@ def finalize(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
 class Stream:
     """One listening session: cuts audio into utterances and recognises them."""
 
-    def __init__(self, ws, speakers: bool = False):
+    def __init__(self, ws, speakers: bool = False, profile: str = ""):
         self.ws = ws
         self.speakers = speakers
+        self.end_silence_ms, self.long_utterance_s, self.max_utterance_s = PROFILES.get(
+            profile, (END_SILENCE_MS, LONG_UTTERANCE_S, MAX_UTTERANCE_S))
         self.vad = Vad()
         self.pending = np.zeros(0, dtype=np.float32)
         self.preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
@@ -218,8 +241,8 @@ class Stream:
             self.silence_ms += FRAME_MS
 
         seconds = len(self.frames) * FRAME / SAMPLE_RATE
-        limit = LONG_END_SILENCE_MS if seconds >= LONG_UTTERANCE_S else END_SILENCE_MS
-        if self.silence_ms >= limit or seconds >= MAX_UTTERANCE_S:
+        limit = LONG_END_SILENCE_MS if seconds >= self.long_utterance_s else self.end_silence_ms
+        if self.silence_ms >= limit or seconds >= self.max_utterance_s:
             self._finish()
 
     def _finish(self):
@@ -243,7 +266,7 @@ class Stream:
         if self.voiced_ms < MIN_VOICED_MS or len(self.frames) - self.interim_len < 8:
             return
         self.interim_len = len(self.frames)
-        self.jobs.put_nowait(("interim", self.utterance, np.concatenate(self.frames), 0.0))
+        self.jobs.put_nowait(("interim", self.utterance, np.concatenate(self.frames), self.voiced_ms / 1000))
 
     async def ticker(self):
         while True:
@@ -257,10 +280,10 @@ class Stream:
             if kind == "interim":
                 if utterance != self.utterance:
                     continue  # that utterance already ended; its final is queued
-                text = await loop.run_in_executor(gpu, transcribe, audio)
-                if utterance != self.utterance or not text:
+                message = await loop.run_in_executor(gpu, interim, audio, voiced_s, self.speakers)
+                if utterance != self.utterance or not message["text"]:
                     continue
-                await self.ws.send(json.dumps({"type": "interim", "text": text}))
+                await self.ws.send(json.dumps({"type": "interim", **message}))
             elif audio is None:
                 await self.ws.send(json.dumps({"type": "final", "text": ""}))
             else:
@@ -273,7 +296,8 @@ async def handle(ws):
     if path != "/ws":
         await ws.close(1008, "Unknown path")
         return
-    stream = Stream(ws, speakers="speakers=1" in query.split("&"))
+    params = query.split("&")
+    stream = Stream(ws, speakers="speakers=1" in params, profile="tv" if "profile=tv" in params else "")
     tasks = [asyncio.create_task(stream.worker()), asyncio.create_task(stream.ticker())]
     try:
         await ws.send(json.dumps({"type": "ready"}))
