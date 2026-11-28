@@ -144,15 +144,21 @@ export default defineWebSocketHandler({
       // People this person shares with read the same captions as they happen.
       if (link.mode === 'live' && (out.kind === 'interim' || out.kind === 'final')) publish(link.userId, out.data, out.kind === 'final' && out.data !== CLEAR)
     }
-    upstream.onerror = () => { /* onclose follows */ }
-    upstream.onclose = () => {
+    // The speech service went away or was never there. A connection that fails
+    // to open raises only "error" in Node's WebSocket; no "close" follows.
+    const fail = () => {
       if (links.get(peer.id) !== link) return
       links.delete(peer.id)
       if (link.mode === 'live') setLive(link.userId, false)
       console.error('[what] Local speech service closed the connection or could not be reached.')
+      try { upstream.close() }
+      catch { /* never opened */ }
+      // 1013 "try again later": the browser shows "Reconnecting" and retries.
       try { peer.close(1013, 'Speech service unavailable') }
       catch { /* peer already gone */ }
     }
+    upstream.onerror = fail
+    upstream.onclose = fail
   },
 
   message(peer, message) {

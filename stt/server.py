@@ -199,6 +199,7 @@ class Stream:
         self.end_silence_ms, self.long_utterance_s, self.max_utterance_s = PROFILES.get(
             profile, (END_SILENCE_MS, LONG_UTTERANCE_S, MAX_UTTERANCE_S))
         self.vad = Vad()
+        self.carry = b""                 # first half of a sample split across two messages
         self.pending = np.zeros(0, dtype=np.float32)
         self.preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
         self.frames: list[np.ndarray] = []
@@ -210,9 +211,14 @@ class Stream:
         self.jobs: asyncio.Queue = asyncio.Queue()
 
     def feed(self, data: bytes):
-        if len(data) < 2:
+        # A sample is two bytes, and a message may end halfway through one.
+        if self.carry:
+            data = self.carry + data
+        whole = len(data) & ~1
+        self.carry = data[whole:]
+        if not whole:
             return
-        samples = np.frombuffer(data[: len(data) & ~1], dtype="<i2").astype(np.float32) / 32768.0
+        samples = np.frombuffer(data[:whole], dtype="<i2").astype(np.float32) / 32768.0
         buf = np.concatenate((self.pending, samples)) if self.pending.size else samples
         n = len(buf) // FRAME
         for i in range(n):
