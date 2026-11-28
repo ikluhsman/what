@@ -1,3 +1,5 @@
+<img src="public/logo.svg" alt="" width="88">
+
 # What?
 
 Live captions for conversations, for people who are hard of hearing. Open it on a phone, tablet or computer, press **Start**, and read what people are saying. Words appear as they are spoken and are corrected as the sentence takes shape.
@@ -8,6 +10,7 @@ Live captions for conversations, for people who are hard of hearing. Open it on 
 - A "Save" switch on the caption screen for conversations that should not be kept.
 - Shows who is speaking: people with an account can teach it their voice and are shown by name; other voices are Speaker 1, Speaker 2 and so on. Can be switched off.
 - Live sharing: one device listens while the people you choose read the same captions on their own phone or tablet, for example a relative carrying the phone around the room. (Local speech only.)
+- A three-way switch for what to listen to: **Everyone**, **Known voices** (only people who have taught it their voice, so the TV, the radio and strangers are left out) or **TV** (captions for a programme, never saved). (Local speech only.)
 - Adjustable text size and a microphone picker.
 - Self-hosted with Docker Compose. Speech recognition runs **on your own machine** (NVIDIA Parakeet, no cloud service, no account), or through [Deepgram](https://deepgram.com) with your own API key if you prefer.
 
@@ -26,6 +29,8 @@ browser ──(finished sentences)──▶ What? server ──▶ SQLite file
 The speech container is not reachable from outside; the What? server relays audio to it for signed-in users only. Audio is held in memory for the sentence being recognised and is never written to disk. Text appears roughly half a second behind speech on a mid-range NVIDIA GPU. The default model understands English; `STT_MODEL=nemo-parakeet-tdt-0.6b-v3` covers 25 European languages. The "names and words to get right" list is not available in this mode yet.
 
 **Who is speaking (local mode).** For each sentence the speech container also computes a voiceprint: 256 numbers describing the sound of the voice. The What? server compares it with the voiceprints of people who have taught it their voice (Settings → Who is speaking → Teach What? my voice, about a minute of reading aloud) and labels the line with their name. Voices it does not know are grouped as Speaker 1, 2, 3 for that session only and nothing about them is kept. A person's voiceprint is used for their own captions, and for other people's only if they turn on "Recognise my voice on other people's devices". Voiceprints are biometric data: they are stored in the database, never sent to a browser, and deleted with "Forget my voice" or with the account. Very short remarks ("yes", "what?") carry too little voice to label and are shown with the line in progress; two people talking at once get one label.
+
+**What to listen to (local mode).** The switch next to Start has three positions. *Everyone* captions all speech. *Known voices* shows a sentence only once its voice has been recognised as someone who taught What? their voice; words appear about a second and a half into each sentence instead of at once, a short reply ("yes") is kept only within four seconds of a recognised voice, and a guest without an account is not shown. *TV* captions everything in shorter pieces, without speaker labels, and never saves to history, whatever the Save switch says. What? cannot tell by sound whether a voice comes from a loudspeaker or a person; *Known voices* is the reliable way to keep the television out. A television's own closed captions will be more accurate than any microphone when they are available.
 
 **Live sharing (local mode).** On the caption screen, the cast button lists the other people on the server; switch on the ones who may read your captions. While you are captioning, their caption screen offers "Show them here". Their device shows your captions as they appear and uses no microphone of its own; only one microphone is ever involved. Each reader's device saves what it shows to that reader's own history, under their own Save switch and retention. The server keeps the last 40 lines in memory so that someone joining late has context, and drops them when you stop. Switching a person off disconnects them at once. Everyone with an account can see the usernames of the others in this list.
 
@@ -70,7 +75,8 @@ Connect to `ws://127.0.0.1:8000/ws` and:
   - `{"type": "ready"}` once, when the connection opens
   - `{"type": "interim", "text": "..."}` the current sentence so far; each one replaces the last
   - `{"type": "final", "text": "...", "voiced": 2.4, "level": -27.1}` the finished sentence, sent after a pause in speech, with the seconds of speech in it and its loudness in dBFS. An empty `text` means a noise was heard and discarded: clear any interim text
-- **Telling voices apart:** connect to `/ws?speakers=1` and each `final` with at least one second of speech also has `"embedding"`: 256 numbers of unit length. Two embeddings from the same voice have a dot product of roughly 0.5 to 0.9, from different voices below 0.4. The container keeps none of them and does not know who anyone is; storing and matching is up to the caller ([`server/utils/voice.ts`](server/utils/voice.ts) shows how What? does it)
+- **Programme speech:** `/ws?profile=tv` cuts sentences shorter, for speech with few pauses.
+- **Telling voices apart:** connect to `/ws?speakers=1` and each `final` with at least one second of speech (and each `interim` from a second and a half) also has `"embedding"`: 256 numbers of unit length. Two embeddings from the same voice have a dot product of roughly 0.5 to 0.9, from different voices below 0.4. The container keeps none of them and does not know who anyone is; storing and matching is up to the caller ([`server/utils/voice.ts`](server/utils/voice.ts) shows how What? does it)
 
 ```python
 import asyncio, json, wave
@@ -163,6 +169,7 @@ Everything is set in `.env`. See [.env.example](.env.example) for the full list 
 
 ## Accounts and security
 
+- People with the "Can add and remove people" permission (the first account has it) create accounts, reset passwords, delete accounts, and can give or take away that permission on any account but their own, so there is always at least one person who has it. A change takes effect at once on the server and shows in the other person's app the next time they open it.
 - There is no public sign-up. Admins create accounts; anyone with an account uses your GPU or your Deepgram balance.
 - Passwords are hashed with scrypt. Sessions are sealed, HTTP-only, secure cookies that last 90 days and renew on use.
 - Changing or resetting a password signs that person out everywhere.

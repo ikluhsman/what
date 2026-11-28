@@ -33,9 +33,21 @@ The owner does not want conversations leaving the network, so local speech is no
 - Not yet checked: two real phones; a reader on a poor connection; the reader's screen staying awake for a long conversation.
 - Limits: local speech only (the Deepgram path does not pass through the server). Every account can see the usernames of the others in the cast menu. The caption screen polls `/api/live` every 6 seconds, so the banner can take that long to appear. No "always show X's captions automatically" option yet, which might suit the father better than a banner.
 
+### Listening modes and install (built 2026-11-28)
+
+- Three-way switch next to Start: Everyone, Known voices, TV. Checked with a recording of three speakers, one of them enrolled: Known voices passed only the enrolled speaker's two sentences (11 interim messages against 66); TV passed everything in shorter pieces with no labels. No voiceprint reached the client in any mode. The switch was checked at 412 px.
+- Not yet checked: a real television in a real room, especially speech over music; whether the 1.5-second delay before words appear in Known voices mode is acceptable; a known person talking over the television (one mixed voiceprint, likely dropped).
+- Decided against detecting a television automatically: playback cannot be told from a live voice reliably by sound, and a wrong guess would hide real people. A music detector and a "sounds like the TV is on, switch?" hint are possible later.
+- Install: the manifest is now linked from the page, and a banner offers installation (system dialog on Android/desktop Chrome, instructions on iPhone Safari). The owner confirmed installation on a real phone. The service worker is deliberately not registered.
+- Reached over HTTPS at the owner's domain through nginx on another host (`HOST` in `.env`); captions, the voice wizard and voice labels were confirmed there on a real phone with a real voice.
+
 ### On the back burner: second-microphone merge (owner's idea)
 
 Let a reader's device listen as well, and merge the two transcripts so that each sentence comes from whichever microphone heard it better. Sketch: both streams reach the same server, so sentences share a clock; match sentences that overlap in time, keep the louder (or more confident) one, keep sentences only one microphone caught, and take the speaker label from the better copy. Show the fastest version live and write the merged version to history. Risks: sentence boundaries differ between microphones, and a failed match shows a line twice. Needs real two-phone recordings to tune, so do it after simple sharing has been tried on two phones.
+
+### Considered and dropped: Android Auto (2026-11-28)
+
+The owner asked whether the app could run on an Android Auto screen. It cannot: Android Auto only runs native Android apps in fixed categories (navigation, media, messaging, points of interest, smart home, weather), there is no category a caption app fits, and a web app cannot be shown there even when wrapped as an Android app. Google's driving rules also rule out free-flowing text to read while the car is moving. Parked-only browsers exist in beta on cars with Google built-in and were still "coming soon" for phone-projected Android Auto in late October 2026. Decision: not pursuing it. A passenger can already read captions on a phone, with live sharing if someone else's phone is the microphone; that has not been tried in a moving car.
 
 ## Not yet checked
 
