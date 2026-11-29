@@ -1,6 +1,6 @@
 # Handoff
 
-Status as of 2026-11-28. Built in a cloud workspace without Docker, without a Deepgram key, and without GitHub write access, so some steps remain.
+Status as of 2026-11-29. The first version was built in a cloud workspace without Docker, without a Deepgram key and without GitHub write access (the "Done and checked" list just below dates from then). Since then it has been built out and run on the owner's PC under Docker with local speech, used on real phones over HTTPS, covered by 180 tests, and published to ghcr.io by CI on every push to `main`. Everything is committed and pushed. What happens next is the owner's: deploying the production copy on their tower server (see "Next: the owner deploys the production copy").
 
 ## Done and checked
 
@@ -86,12 +86,16 @@ Let a reader's device listen as well, and merge the two transcripts so that each
 
 The owner expects to be heard over a television that is louder than they are. Nothing built so far can do that: the recogniser writes down whichever voice is stronger. Research calls the remedy speech separation or target-speaker extraction (a model that takes the mixed sound and gives back one voice). The owner chose to leave it for now. If it is taken up, try it offline first with the recordings and scripts described under "Following a known voice over a television" before building anything: mix a known voice 5 and 10 dB below another, separate, pick the output whose voiceprint matches, recognise it, and count the words. Candidates to look at, none tried and their licences not checked: SepFormer trained on WHAMR! (SpeechBrain), MossFormer2 (ClearerVoice-Studio), WeSep. Expect a second large model in the speech container, more GPU memory and some delay; expect recordings to flatter it compared with a real room.
 
-### Planned: moving to the owner's server (2026-11-29)
+### Next: the owner deploys the production copy on their tower server (plan as of 2026-11-29)
 
-- Today everything runs on the owner's Windows PC (Docker Desktop, RTX 4060 Ti 8 GB). The owner means to move it to a tower server they built (PCIe x16 slot free) and buy a used card for it; they were looking at an RTX 2070 8 GB and an RTX 2060 Super 8 GB.
-- The one hard limit on the card: the speech image installs CUDA 13 libraries, and CUDA 13 dropped everything older than compute capability 7.5. That means RTX 20-series or GTX 16-series and newer, with NVIDIA driver 580 or newer on the host. Cheap older server cards (Tesla P4, P40, M40) and the GTX 10-series will not run this image. The container needs about 3.5 GB of GPU memory.
-- On a Linux host: install the NVIDIA driver and the NVIDIA Container Toolkit, then `docker compose --profile gpu up -d`. The first start downloads the speech model (about 2.5 GB) into the models volume. Accounts, history and voiceprints are in the SQLite file in the data volume: copy that volume (`what-data`) across. Keep `NUXT_APP_SECRET` the same, or everyone has to sign in again.
-- Without a card, `docker compose --profile cpu up -d` runs the speech container on the processor. How far behind speech that falls on the server's processor has not been measured.
+- Today everything runs on the owner's Windows PC (Docker Desktop, RTX 4060 Ti 8 GB), reached through nginx on another host. The owner will deploy the production copy themselves on a tower server they built (free PCIe x16 slot), after moving a graphics card into it, and then point the nginx block at it. Another of their servers was considered and set aside because it has no card the speech image can use. Nothing has been deployed there yet, and this assistant has no access to those machines: the owner does the deploying.
+- The one hard limit on the card: the speech image installs CUDA 13 libraries, and CUDA 13 dropped everything older than compute capability 7.5. That means RTX 20-series or GTX 16-series and newer, with NVIDIA driver 580 or newer on the host. Cheap older server cards (Tesla P4, P40, M40) and the GTX 10-series will not run this image. The container needs about 3.5 GB of GPU memory. The owner had also looked at a used RTX 2070 8 GB and an RTX 2060 Super 8 GB; either would do.
+- Checked on 2026-11-29, on the PC, so that the steps in the README can be trusted on the server: (1) in an empty folder holding only `docker-compose.yml` and `.env` fetched from GitHub, the published images were pulled (3 min 45 s here) and came up healthy with `--profile cpu` in 25 seconds, and the real-speech tests passed against that copy; (2) data was created there, backed up with the README's command, the installation and its volumes destroyed, the backup restored into a fresh one with the README's restore command, and sign-in (same cookie), history, accounts and writing all worked; (3) the PC's own installation was switched from locally built images to the published ones (`docker compose --profile gpu up -d` after a pull) and is healthy on the GPU with the real-speech tests passing. Not checked: any of it on Linux with the NVIDIA Container Toolkit, which is what the server will be.
+- The database must be moved with the backup command, not by copying `what.sqlite`: on the PC that file was 4 KB while `what.sqlite-wal` beside it held 1.7 MB, i.e. nearly all the data.
+- Without a card. Measured on the PC's processor (Intel i7-9700K, 8 cores) against its GPU, one stream: a short recording arrived 0.58 s after the speech ended instead of 0.35 s, with as many interim results (16 against 17 in 11 s). With 84 s of speech that never pauses, voiceprints, `recent=1` and sounds all on: 73 interim results against 125, typically 0.75 s apart against 0.59 s, nine in ten within 2.1 s against 0.9 s. So a processor of that class is usable for one person; following a known voice over a television will be less precise on it, because that depends on frequent interim results. The server's processor is a different one and has not been measured: `--profile cpu` there is a free first try, even before the card is moved.
+- For the owner, in order: install Docker, the NVIDIA driver and the NVIDIA Container Toolkit on the server and see the card with `docker run --rm --gpus all ubuntu nvidia-smi`; make a folder with `docker-compose.yml` and the PC's `.env` (set `HOST` to the address nginx will reach); on the PC take the backup at the moment of the move and stop the PC's copy; restore it on the server; `docker compose --profile gpu pull` and `up -d`; check `docker compose ps` shows both healthy and the speech container's log says "using cuda"; point nginx at the server. The README has each command under "Run it" and "Data and backups".
+- Worth deciding before production: whether to pin a version. `IMAGE_TAG=main` follows every push to `main` at the next `docker compose pull`; tagging a release (`git tag v0.2.0 && git push origin v0.2.0`) publishes `:0.2.0`, which stays put.
+- To ask the owner: which operating system the tower server runs. If it is a storage appliance rather than a plain Linux, the driver and toolkit steps differ.
 
 ### Considered and dropped: Android Auto (2026-11-28)
 
@@ -107,10 +111,11 @@ The owner asked whether the app could run on an Android Auto screen. It cannot: 
 
 ## Next steps, in order
 
-1. Try live sharing on two real phones, now that the reader's screen starts by itself: does it start within a few seconds, stay stopped when stopped, and survive a locked screen?
-2. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
-3. Create his account and have the family teach their voices.
-4. Tag a first release (`git tag v0.2.0 && git push origin v0.2.0`) once the above has settled; that publishes `:0.2.0` and `:latest`.
+1. The owner moves a graphics card into the tower server and deploys the production copy there (see "Next: the owner deploys the production copy"). Help as asked; ask which operating system it runs.
+2. Try live sharing on two real phones, now that the reader's screen starts by itself: does it start within a few seconds, stay stopped when stopped, and survive a locked screen?
+3. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
+4. Create his account and have the family teach their voices.
+5. Tag a first release (`git tag v0.2.0 && git push origin v0.2.0`) once the above has settled; that publishes `:0.2.0` and `:latest`.
 
 ## Decisions already made (and why)
 

@@ -116,7 +116,7 @@ Things to know before building on it:
 
 ## Run it
 
-Requirements: Docker with Compose, and a hostname with HTTPS (browsers only allow microphone access over HTTPS or on `localhost`). For local speech, an NVIDIA GPU with about 4 GB of free memory and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) (Docker Desktop on Windows includes GPU support through WSL 2). Without a GPU it runs on the CPU, more slowly.
+Requirements: Docker with Compose, and a hostname with HTTPS (browsers only allow microphone access over HTTPS or on `localhost`). For local speech, an NVIDIA GPU with about 4 GB of free memory and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) (Docker Desktop on Windows includes GPU support through WSL 2). The speech image uses CUDA 13, so the card must be an RTX 20-series, GTX 16-series or newer, with NVIDIA driver 580 or newer; older cards are not supported by CUDA 13. On Linux, `docker run --rm --gpus all ubuntu nvidia-smi` should list the card before you go further. Without a GPU it runs on the CPU (see below).
 
 ```bash
 git clone https://github.com/ikluhsman/what.git && cd what
@@ -130,7 +130,17 @@ docker compose --profile gpu up -d
 docker compose --profile gpu up -d --build
 ```
 
-Use `--profile cpu` instead of `--profile gpu` on a machine without an NVIDIA GPU. The first start downloads the speech model (about 2.5 GB) into a Docker volume; `docker compose logs -f stt` shows when it is ready.
+Use `--profile cpu` instead of `--profile gpu` on a machine without an NVIDIA GPU. The first start downloads the speech model (about 2.5 GB; a smaller version of it for the CPU) into a Docker volume; `docker compose logs -f stt` (`stt-cpu` on the CPU) shows when it is ready.
+
+How the CPU compares, measured on an 8-core desktop processor from 2018 (Intel i7-9700K) against an RTX 4060 Ti, one person captioning: in ordinary conversation the words arrived 0.6 seconds after they were spoken instead of 0.35, and the text on screen was refreshed as often. In 84 seconds of speech with no pauses, with voice labels and sounds on, the text was refreshed every 0.75 seconds as a rule and nine times in ten within 2.1 seconds, against 0.6 and 0.9 with the GPU. A slower processor, or several people captioning at once, will fall further behind; it costs nothing to try before buying a card. To change from one to the other, stop the first (`docker compose --profile cpu down`) before starting the second.
+
+You do not need the whole repository on the machine that runs it. `docker-compose.yml` and `.env` in an empty folder are enough for the published images:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ikluhsman/what/main/docker-compose.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/ikluhsman/what/main/.env.example
+# edit .env, then: docker compose --profile gpu pull && docker compose --profile gpu up -d
+```
 
 The published images are `ghcr.io/ikluhsman/what` (the app) and `ghcr.io/ikluhsman/what-stt` (the speech container), built for 64-bit Intel/AMD. `IMAGE_TAG` in `.env` chooses which: `main` is the newest build, a version number such as `0.2.0` stays where it is. To update: `docker compose --profile gpu pull && docker compose --profile gpu up -d`.
 
@@ -204,6 +214,18 @@ Back up:
 docker compose exec what node -e "new (require('node:sqlite').DatabaseSync)('/data/what.sqlite').exec(\"VACUUM INTO '/data/backup.sqlite'\")"
 docker compose cp what:/data/backup.sqlite ./backup.sqlite
 ```
+
+Take the copy this way and not by copying `what.sqlite` out of the volume by hand: the newest data sits in a companion file beside it (`what.sqlite-wal`) until SQLite folds it in, and the command above reads both.
+
+Restore, or move to another machine. On the new machine, in the folder with `docker-compose.yml` and `.env`, before the first start (or after `docker compose down`):
+
+```bash
+docker compose run --rm --no-deps --user root -v "$PWD/backup.sqlite:/backup.sqlite:ro" --entrypoint sh what \
+  -c "cp /backup.sqlite /data/what.sqlite && chown node:node /data/what.sqlite && rm -f /data/what.sqlite-wal /data/what.sqlite-shm"
+docker compose --profile gpu up -d
+```
+
+Bring the old `.env` along as well: with the same `NUXT_APP_SECRET` people stay signed in, and with a different one they only have to sign in again. Accounts, history, settings and voiceprints all travel in the one file. Stop the old installation once the new one is in use, so that the two do not each collect their own history. The speech model is not part of the backup; the new machine downloads it on first start.
 
 ## Privacy
 
