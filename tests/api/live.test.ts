@@ -94,7 +94,7 @@ describe('reading someone else\'s captions', () => {
       { type: 'live', on: false },
       { type: 'live', on: true },
       { type: 'interim', text: 'Dinner is' },
-      { type: 'final', text: 'Dinner is at six.', speaker: { index: 0 } },
+      { type: 'final', text: 'Dinner is at six.', speaker: { index: 0 }, seq: expect.any(Number) },
       { type: 'sound', label: 'doorbell', text: 'Doorbell', alert: true },
       { type: 'final', text: '' }
     ])
@@ -121,8 +121,20 @@ describe('reading someone else\'s captions', () => {
     await first.socket.waitFor(m => m.type === 'interim')
     const reader = await connect(await watchUrl(app, late, ownerId))
     await reader.waitFor(m => m.type === 'final')
-    expect(reader.messages).toEqual([{ type: 'live', on: true }, { type: 'final', text: 'Said before anyone joined.' }])
+    expect(reader.messages).toEqual([{ type: 'live', on: true }, { type: 'final', text: 'Said before anyone joined.', seq: expect.any(Number) }])
     reader.close()
+    await reader.closed
+
+    // A reader whose connection drops and returns is sent the lines again, each with the
+    // same number as before and a later line with a higher one, so it can skip what it has.
+    first.speech.final('Said while the reader was away.')
+    await first.socket.waitFor(m => m.text === 'Said while the reader was away.')
+    const back = await connect(await watchUrl(app, late, ownerId))
+    await back.waitFor(m => m.text === 'Said while the reader was away.')
+    expect(back.messages.slice(1).map(m => m.text)).toEqual(['Said before anyone joined.', 'Said while the reader was away.'])
+    expect(back.messages[1].seq).toBe(reader.messages[1].seq)
+    expect(back.messages[2].seq).toBeGreaterThan(back.messages[1].seq)
+    back.close()
     first.socket.close()
     await first.socket.closed
 
@@ -170,7 +182,7 @@ describe('reading someone else\'s captions', () => {
     await reader.waitFor(m => m.type === 'final')
     expect(reader.messages.slice(1)).toEqual([
       { type: 'live', on: true },
-      { type: 'final', text: 'The owner says this.', speaker: { name: 'teacher' } }
+      { type: 'final', text: 'The owner says this.', speaker: { name: 'teacher' }, seq: expect.any(Number) }
     ])
     socket.close()
     reader.close()

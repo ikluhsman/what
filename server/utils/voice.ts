@@ -7,6 +7,16 @@ export const VOICE_DIM = 256
 /** Similarity needed to call an utterance a known person. Measured: same voice 0.5–0.9, different voices below 0.4. */
 const KNOWN_MATCH = 0.45
 const KNOWN_MATCH_SHORT = 0.52 // utterances under 2 seconds are less reliable
+// Below this, a few seconds of sound are taken to be somebody else entirely.
+// Measured on three-second clips of 24 speakers: a different voice scored under
+// 0.25 in 92% of clips; the right voice with another one 5 dB quieter underneath, in 2%.
+const KNOWN_GONE = 0.25
+// A voice somewhat like the known one (another man, say) never scores that low.
+// It still shows as a fall: while a person speaks, their last three seconds
+// score within about 0.1 of the utterance as a whole; once someone else has
+// taken over, far below it.
+const KNOWN_FADED = 0.4
+const KNOWN_FADED_DROP = 0.25
 const CLUSTER_MATCH = 0.4
 const NEW_SPEAKER_MIN_VOICED = 2
 const MAX_UNKNOWN_SPEAKERS = 8
@@ -100,24 +110,36 @@ export class SessionSpeakers {
     return this.known.length > 0
   }
 
+  /** The registered person this is most like, and how like (1 is identical, about 0 a stranger). */
+  private closest(vector: Float32Array): { name: string, score: number } {
+    let name = ''
+    let score = -1
+    for (const k of this.known) {
+      const s = cosine(vector, k.vector)
+      if (s > score) { score = s; name = k.name }
+    }
+    return { name, score }
+  }
+
   /** The registered person this sounds like, or null. Does not remember unknown voices. */
   knownMatch(vector: Float32Array, voicedSeconds: number): string | null {
-    let bestName = ''
-    let bestScore = -1
-    for (const k of this.known) {
-      const score = cosine(vector, k.vector)
-      if (score > bestScore) { bestScore = score; bestName = k.name }
-    }
-    return bestScore >= (voicedSeconds < 2 ? KNOWN_MATCH_SHORT : KNOWN_MATCH) ? bestName : null
+    const { name, score } = this.closest(vector)
+    return score >= (voicedSeconds < 2 ? KNOWN_MATCH_SHORT : KNOWN_MATCH) ? name : null
+  }
+
+  /**
+   * Whether the last few seconds of an utterance that has been taken for a
+   * registered person are no longer that person: either plainly somebody else,
+   * or doubtful and much less like them than the utterance as a whole.
+   */
+  knownGone(recent: Float32Array, whole: Float32Array | null): boolean {
+    const score = this.closest(recent).score
+    if (score < KNOWN_GONE) return true
+    return !!whole && score < KNOWN_FADED && score < this.closest(whole).score - KNOWN_FADED_DROP
   }
 
   identify(vector: Float32Array, voicedSeconds: number): SpeakerLabel | null {
-    let bestName = ''
-    let bestScore = -1
-    for (const k of this.known) {
-      const score = cosine(vector, k.vector)
-      if (score > bestScore) { bestScore = score; bestName = k.name }
-    }
+    const { name: bestName, score: bestScore } = this.closest(vector)
     if (bestScore >= (voicedSeconds < 2 ? KNOWN_MATCH_SHORT : KNOWN_MATCH)) return { name: bestName }
 
     let index = -1

@@ -50,11 +50,19 @@ export function setLive(ownerId: number, on: boolean) {
   tidy(ownerId)
 }
 
+// Each finished line is numbered for the readers. A reader whose connection
+// drops and returns is sent the recent lines again, and uses the number to
+// skip the ones already on its screen. Clock-based, so the numbers keep
+// rising when the server restarts.
+let lastNumber = 0
+
 /** A caption message (interim or final) from the owner's device. */
 export function publish(ownerId: number, data: string, isFinal: boolean) {
   const c = channels.get(ownerId)
   if (!c) return
   if (isFinal) {
+    lastNumber = Math.max(Date.now(), lastNumber + 1)
+    data = JSON.stringify({ ...JSON.parse(data), seq: lastNumber })
     c.recent.push(data)
     if (c.recent.length > RECENT_LINES) c.recent.shift()
   }

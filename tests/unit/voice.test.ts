@@ -104,6 +104,19 @@ describe('SessionSpeakers', () => {
     expect(s.identify(f32(voice(23, 1)), 3)).toEqual({ index: 3 })
   })
 
+  it('tells when the last few seconds of a known person\'s sentence are no longer them', () => {
+    const s = known()
+    const whole = f32(voice(1, 1)) // the sentence as a whole: clearly the first person
+    expect(s.knownGone(f32(voice(1, 2)), whole), 'still them').toBe(false)
+    expect(s.knownGone(f32(voice(7)), whole), 'a stranger').toBe(true)
+    expect(s.knownGone(f32(voice(7)), null), 'a stranger, with nothing to compare').toBe(true)
+    const doubtful = f32(withCosine(voice(1), 0.33))
+    expect(s.knownGone(doubtful, whole), 'doubtful, and far less like them than the whole').toBe(true)
+    expect(s.knownGone(doubtful, null), 'doubtful, with nothing to compare').toBe(false)
+    expect(s.knownGone(doubtful, f32(withCosine(voice(1), 0.5, 2))), 'doubtful, but the whole was never a strong match').toBe(false)
+    expect(s.knownGone(f32(withCosine(voice(1), 0.5)), whole), 'lower, but plausibly still them').toBe(false)
+  })
+
   it('checks for a known voice without remembering strangers', () => {
     const s = known()
     expect(s.knownMatch(f32(voice(7)), 3)).toBeNull()

@@ -12,6 +12,14 @@ export interface Utterance {
   voiced?: number
   /** Loudness in dBFS. */
   level?: number
+  /**
+   * For interim results, and sent only when the app asked with recent=1, as the real
+   * container does: which utterance this is, the voice of its last few seconds alone,
+   * and where in the utterance those seconds begin.
+   */
+  utterance?: number
+  recent?: number[]
+  recentFrom?: number
 }
 
 export interface SttConnection {
@@ -19,6 +27,8 @@ export interface SttConnection {
   params: URLSearchParams
   /** Audio bytes received so far. */
   bytes: number
+  /** Requests the app has sent as text, e.g. { type: 'cut', utterance: 3, at: 5.2 }. */
+  commands: any[]
   open: boolean
   interim: (text: string, utterance?: Utterance) => void
   final: (text: string, utterance?: Utterance) => void
@@ -48,10 +58,15 @@ export async function startFakeStt(): Promise<FakeStt> {
     const conn: SttConnection = {
       params,
       bytes: 0,
+      commands: [],
       open: true,
       interim(text, u = {}) {
         const msg: Record<string, unknown> = { type: 'interim', text }
         if (wantsVoices && u.voice) { msg.embedding = u.voice; msg.voiced = u.voiced ?? 3 }
+        if (wantsVoices && params.get('recent') === '1' && u.utterance !== undefined) {
+          msg.utterance = u.utterance
+          if (u.voice && u.recent) { msg.recent = u.recent; msg.recent_voiced = 2.6; msg.recent_from = u.recentFrom ?? 4 }
+        }
         ws.send(JSON.stringify(msg))
       },
       final(text, u = {}) {
@@ -63,7 +78,10 @@ export async function startFakeStt(): Promise<FakeStt> {
         if (params.get('sounds') === '1') ws.send(JSON.stringify({ type: 'sound', label, text, alert, score: 0.87 }))
       }
     }
-    ws.on('message', (data, isBinary) => { if (isBinary) conn.bytes += (data as Buffer).length })
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) conn.bytes += (data as Buffer).length
+      else conn.commands.push(JSON.parse(data.toString()))
+    })
     ws.on('close', () => { conn.open = false })
     ws.send(JSON.stringify({ type: 'ready' }))
     connections.push(conn)

@@ -37,7 +37,8 @@ export function useVoiceSession(onMessage: (msg: VoiceMessage) => void) {
       let deviceId = ''
       try { deviceId = localStorage.getItem('what:mic') || '' }
       catch { /* private mode */ }
-      const audio: MediaTrackConstraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      // The same sound the captions will hear, so the voice is learned as it will be heard.
+      const audio = micConstraints()
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: deviceId ? { ...audio, deviceId: { exact: deviceId } } : audio })
       }

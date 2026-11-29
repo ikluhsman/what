@@ -31,13 +31,16 @@ class Sound:
 # Thresholds were set by playing 162 clips of 27 kinds of sound (the ESC-50 research set)
 # and several recordings of speech through this code: see HANDOFF.md for the numbers.
 # Doorbell and phone have not been checked against recordings.
+# Knocking is held to a higher standard than the rest: footsteps and creaking doors
+# scored up to 0.76 as a knock (7 of 80 clips over 0.5), while 38 of 40 real knocks
+# scored 0.86 or more.
 SOUNDS = (
     # Alerts: things a person who cannot hear them would want to know about at once.
     Sound("smoke-alarm", "Smoke alarm", ("Smoke detector, smoke alarm", "Fire alarm"), 0.40, alert=True, group="alarm"),
     Sound("alarm", "Alarm", ("Alarm", "Alarm clock", "Car alarm", "Buzzer"), 0.45, alert=True, group="alarm"),
     Sound("siren", "Siren", ("Siren", "Civil defense siren", "Police car (siren)", "Ambulance (siren)", "Fire engine, fire truck (siren)", "Emergency vehicle"), 0.50, alert=True, group="alarm"),
     Sound("doorbell", "Doorbell", ("Doorbell", "Ding-dong"), 0.40, alert=True),
-    Sound("knock", "Knocking", ("Knock",), 0.50, alert=True),
+    Sound("knock", "Knocking", ("Knock",), 0.80, alert=True),
     Sound("phone", "Phone ringing", ("Telephone bell ringing", "Ringtone"), 0.40, alert=True),
     Sound("crying", "Crying", ("Baby cry, infant cry", "Crying, sobbing"), 0.50, alert=True),
     Sound("breaking", "Something breaking", ("Shatter", "Breaking", "Smash, crash"), 0.50, alert=True),

@@ -10,7 +10,10 @@
 // Live captions can be narrowed with ?listen=:
 //   everyone (default)  everything that is heard
 //   known               only people whose voice What? knows; a television, the radio and
-//                       strangers are left out
+//                       strangers are left out. A known voice that starts in the middle of
+//                       unbroken sound (talking over the television) is followed by asking
+//                       the speech container to begin a new sentence where that voice begins,
+//                       and another where it stops.
 //   tv                  everything, cut into shorter pieces for unbroken programme speech,
 //                       without speaker labels
 //
@@ -35,6 +38,8 @@ interface Link {
   /** known-voices mode: the utterance in progress has been recognised as a known person */
   utteranceKnown: boolean
   lastKnownAt: number
+  /** known-voices mode: how many times running the last few seconds of this utterance have sounded like someone else */
+  gone: { utterance: number, checks: number } | null
 }
 
 const links = new Map<string, Link>()
@@ -65,6 +70,46 @@ function ticket(url: string | undefined) {
 }
 
 const CLEAR = JSON.stringify({ type: 'final', text: '' }) // tells the browser to drop any interim text
+/** How many interim results in a row must say "the known voice has gone" before the sentence is ended there. */
+const GONE_CHECKS = 2
+
+/** Asks the speech container to end the utterance in progress at a point in the past and start a new one there. */
+function cut(link: Link, utterance: number, at: number) {
+  if (link.upstream.readyState === WebSocket.OPEN) link.upstream.send(JSON.stringify({ type: 'cut', utterance, at }))
+}
+
+/**
+ * Known-voices mode, for sound that does not pause (someone talking over a
+ * television). The words of an utterance are judged by the voice at its start,
+ * so a known voice that begins part-way through would be lost, and a television
+ * that carries on after it would be shown. The speech container also describes
+ * the voice of just the last few seconds; when that disagrees with the rest,
+ * the utterance is cut at the point where those seconds begin.
+ */
+function followKnownVoice(link: Link, msg: any, whole: Float32Array | null, wholeIsKnown: boolean) {
+  const recent = toVector(msg?.recent)
+  const utterance = Number(msg?.utterance)
+  const at = Number(msg?.recent_from)
+  if (!recent || !link.speakers || !Number.isInteger(utterance) || !(at > 0)) { link.gone = null; return }
+
+  if (!link.utteranceKnown) {
+    link.gone = null
+    // Not shown so far, and the whole of it is not a known voice, but its last seconds are.
+    if (!wholeIsKnown && link.speakers.knownMatch(recent, Number(msg?.recent_voiced) || 0)) cut(link, utterance, at)
+    return
+  }
+  // Shown so far. Have the last seconds stopped being anyone we know?
+  if (!link.speakers.knownGone(recent, whole)) { link.gone = null; return }
+  if (link.gone?.utterance !== utterance) link.gone = { utterance, checks: 0 }
+  if (++link.gone.checks >= GONE_CHECKS) {
+    // Cut where the seconds of this check begin, not the first one's. The first
+    // doubt comes while the known voice is still in half of those seconds;
+    // measured, cutting there lost the person's last word or two, and cutting
+    // here lets in at most a word or two of what followed.
+    cut(link, utterance, at)
+    link.gone = null
+  }
+}
 
 /** Rewrites one message from the speech container for the browser. Null means: send nothing. */
 function translate(link: Link, raw: string): { data: string, kind: string } | null {
@@ -79,7 +124,9 @@ function translate(link: Link, raw: string): { data: string, kind: string } | nu
   if (kind === 'interim') {
     if (link.mode === 'live' && link.listen === 'known') {
       // Hold the words back until the voice has been recognised.
-      if (!link.utteranceKnown && vector && link.speakers?.knownMatch(vector, voiced)) link.utteranceKnown = true
+      const wholeIsKnown = !!vector && !!link.speakers?.knownMatch(vector, voiced)
+      followKnownVoice(link, msg, vector, wholeIsKnown)
+      if (wholeIsKnown) link.utteranceKnown = true
       if (!link.utteranceKnown) return null
     }
     return { data: JSON.stringify({ type: 'interim', text }), kind }
@@ -100,6 +147,7 @@ function translate(link: Link, raw: string): { data: string, kind: string } | nu
     if (link.listen === 'known') {
       const shown = link.utteranceKnown
       link.utteranceKnown = false
+      link.gone = null
       const known = !!label && 'name' in label
       // Too short to recognise: keep it only as a quick reply right after a known voice.
       const shortReply = !vector && !!text && Date.now() - link.lastKnownAt < SHORT_REPLY_WINDOW_MS
@@ -130,7 +178,12 @@ export default defineWebSocketHandler({
     if (mode === 'enroll') beginEnrollment(user.id)
 
     const sounds = mode === 'live' && !!user.sound_labels
-    const query = [wantVoices ? 'speakers=1' : '', mode === 'live' && listen === 'tv' ? 'profile=tv' : '', sounds ? 'sounds=1' : ''].filter(Boolean).join('&')
+    const query = [
+      wantVoices ? 'speakers=1' : '',
+      mode === 'live' && listen === 'known' ? 'recent=1' : '',
+      mode === 'live' && listen === 'tv' ? 'profile=tv' : '',
+      sounds ? 'sounds=1' : ''
+    ].filter(Boolean).join('&')
     const upstream = new WebSocket(appConfig().sttUrl + (query ? `?${query}` : ''))
     upstream.binaryType = 'arraybuffer'
     const link: Link = {
@@ -143,7 +196,8 @@ export default defineWebSocketHandler({
       sounds,
       speakers: labels ? new SessionSpeakers(knownVoicesFor(user.id)) : null,
       utteranceKnown: false,
-      lastKnownAt: 0
+      lastKnownAt: 0,
+      gone: null
     }
     links.set(peer.id, link)
     if (mode === 'live') setLive(user.id, true)

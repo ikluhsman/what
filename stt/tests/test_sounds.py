@@ -85,6 +85,12 @@ class Announcing(unittest.TestCase):
         self.assertEqual(t.update({"dog": 0.44, "knock": 0.49, "music": 0.5}, 1), [])
         self.assertEqual(labels(t.update({"dog": 0.45}, 2)), ["dog"])
 
+    def test_knocking_needs_more_certainty_than_footsteps_or_a_creaking_door_reach(self):
+        # Measured: those scored up to 0.76 as a knock; real knocks nearly all 0.86 or more.
+        t = SoundTracker()
+        self.assertEqual(t.update({"knock": 0.76}, 1), [])
+        self.assertEqual(labels(t.update({"knock": 0.86}, 2)), ["knock"])
+
     def test_music_must_last_three_checks(self):
         t = SoundTracker()
         self.assertEqual(t.update({"music": 0.9}, 1), [])

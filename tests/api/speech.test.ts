@@ -4,7 +4,7 @@ import { startFakeStt, type FakeStt } from '../helpers/fake-stt'
 import { type Client, addPerson, signInAdmin } from '../helpers/http'
 import { connect, refusal, sleep } from '../helpers/socket'
 import { audio, openStream, streamUrl, teachVoice } from '../helpers/speech'
-import { voice } from '../helpers/voices'
+import { voice, withCosine } from '../helpers/voices'
 
 let app: App
 let stt: FakeStt
@@ -22,7 +22,7 @@ afterAll(async () => {
 /** Nothing that identifies a voice may ever reach a browser. */
 function expectNoVoiceprints(raw: string[]) {
   for (const message of raw) {
-    expect(message).not.toMatch(/embedding|voiced|level|score/)
+    expect(message).not.toMatch(/embedding|voiced|level|score|recent|utterance/)
     expect(message).not.toMatch(/\[\s*-?\d/) // no arrays of numbers
   }
 }
@@ -357,6 +357,112 @@ describe('listening modes', () => {
       { type: 'final', text: '' },
       { type: 'final', text: 'Done.', speaker: { name: 'mixed' } }
     ])
+    socket.close()
+  })
+
+  it('Known voices: asks for the voice of the last few seconds as well, and no other mode does', async () => {
+    const { client } = await addPerson(app, admin, 'recent-asker')
+    for (const [listen, wanted] of [['known', '1'], ['everyone', null], ['tv', null]] as const) {
+      const { socket, speech } = await openStream(app, stt, client, { listen })
+      expect(speech.params.get('recent'), listen).toBe(wanted)
+      socket.close()
+      await socket.closed
+    }
+  })
+
+  it('Known voices: a known voice that starts in the middle of unbroken television gets a sentence of its own', async () => {
+    const { client } = await addPerson(app, admin, 'over-tv')
+    await teachVoice(app, stt, client, 12)
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'known' })
+
+    // Seven seconds without a pause. Taken whole it still sounds like the television;
+    // its last three seconds sound like the person What? knows.
+    speech.interim('And in other news tonight', { voice: voice(7, 1), utterance: 4 })
+    speech.interim('And in other news tonight dad do you want', { voice: voice(7, 1), utterance: 4, recent: voice(12, 5), recentFrom: 4.064 })
+    await expect.poll(() => speech.commands).toEqual([{ type: 'cut', utterance: 4, at: 4.064 }])
+
+    // The speech service ends the television's part there and starts afresh with the rest.
+    speech.final('And in other news tonight.', { voice: voice(7, 1) })
+    speech.interim('Dad do you want', { voice: voice(12, 5), utterance: 5 })
+    speech.final('Dad, do you want some coffee?', { voice: voice(12, 6) })
+    await socket.waitFor(m => m.type === 'final')
+
+    expect(socket.messages.slice(1)).toEqual([
+      { type: 'interim', text: 'Dad do you want' },
+      { type: 'final', text: 'Dad, do you want some coffee?', speaker: { name: 'over-tv' } }
+    ])
+    expect(speech.commands).toHaveLength(1)
+    expectNoVoiceprints(socket.raw)
+    socket.close()
+  })
+
+  it('Known voices: when the known voice stops and the television carries on, the sentence is ended where it stopped', async () => {
+    const { client } = await addPerson(app, admin, 'then-tv')
+    await teachVoice(app, stt, client, 13)
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'known' })
+    const theirs = { voice: voice(13, 5), utterance: 0 }
+
+    speech.interim('Dinner is ready', theirs)
+    speech.interim('Dinner is ready come and sit', { ...theirs, recent: voice(13, 6), recentFrom: 1.024 })
+    // The last three seconds stop sounding like them. Once could be a cough...
+    speech.interim('Dinner is ready come and sit down the', { ...theirs, recent: voice(7, 1), recentFrom: 3.2 })
+    await socket.waitFor(m => m.text === 'Dinner is ready come and sit down the')
+    expect(speech.commands).toEqual([])
+    // ...twice running is somebody else. The cut goes where the second of those stretches begins:
+    // late enough to keep the person's last word, at the price of a word of the television's.
+    speech.interim('Dinner is ready come and sit down the forecast', { ...theirs, recent: voice(7, 2), recentFrom: 3.712 })
+    await expect.poll(() => speech.commands).toEqual([{ type: 'cut', utterance: 0, at: 3.712 }])
+
+    speech.final('Dinner is ready, come and sit down.', { voice: voice(13, 5) })
+    // What the television went on to say is a new sentence, and stays out.
+    speech.interim('The forecast for tomorrow', { voice: voice(7, 1), utterance: 1 })
+    speech.final('The forecast for tomorrow is rain.', { voice: voice(7, 1) })
+    speech.final('Coming?', { voice: voice(13, 7) })
+    await socket.waitFor(m => m.text === 'Coming?')
+
+    expect(socket.messages.filter(m => m.type === 'final')).toEqual([
+      { type: 'final', text: 'Dinner is ready, come and sit down.', speaker: { name: 'then-tv' } },
+      { type: 'final', text: 'Coming?', speaker: { name: 'then-tv' } }
+    ])
+    expect(socket.raw.join('')).not.toContain('forecast for tomorrow')
+    expect(speech.commands).toHaveLength(1)
+    expectNoVoiceprints(socket.raw)
+    socket.close()
+  })
+
+  it('Known voices: a voice rather like the known one is still noticed taking over, by the fall', async () => {
+    const { client } = await addPerson(app, admin, 'alike')
+    await teachVoice(app, stt, client, 15)
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'known' })
+    const theirs = { voice: voice(15, 5), utterance: 0 }
+    // Somebody who sounds a little like them: never low enough to be plainly a stranger.
+    const alike = withCosine(voice(15), 0.33)
+
+    speech.interim('See you', theirs)
+    speech.interim('See you at eight and', { ...theirs, recent: alike, recentFrom: 2.5 })
+    speech.interim('See you at eight and in sport', { ...theirs, recent: alike, recentFrom: 3 })
+    await expect.poll(() => speech.commands).toEqual([{ type: 'cut', utterance: 0, at: 3 }])
+    socket.close()
+  })
+
+  it('Known voices: a doubtful moment does not break a sentence in two', async () => {
+    const { client } = await addPerson(app, admin, 'steady')
+    await teachVoice(app, stt, client, 14)
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'known' })
+    const theirs = { voice: voice(14, 5), utterance: 0 }
+    // Not clearly them for a moment, but not clearly anyone else either.
+    const unsure = withCosine(voice(14), 0.5)
+
+    speech.interim('One', theirs)
+    speech.interim('One two', { ...theirs, recent: voice(7, 1), recentFrom: 2 }) // somebody else, once
+    speech.interim('One two three', { ...theirs, recent: voice(14, 6), recentFrom: 2.5 }) // them again
+    speech.interim('One two three four', { ...theirs, recent: voice(7, 2), recentFrom: 3 }) // once more, but not twice running
+    speech.interim('One two three four five', { ...theirs, recent: unsure, recentFrom: 3.5 })
+    speech.interim('One two three four five six', { ...theirs, recent: unsure, recentFrom: 4 })
+    speech.final('One two three four five six.', { voice: voice(14, 5) })
+    await socket.waitFor(m => m.type === 'final')
+    expect(speech.commands).toEqual([])
+    expect(socket.messages.at(-1)).toEqual({ type: 'final', text: 'One two three four five six.', speaker: { name: 'steady' } })
     socket.close()
   })
 

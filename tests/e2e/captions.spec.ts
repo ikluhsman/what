@@ -93,6 +93,35 @@ test('sounds can be switched off in Settings', async ({ signIn, stt }) => {
   expect(speech.params.get('sounds')).toBeNull()
 })
 
+test('the microphone is opened the same way for captions and for the voice lesson', async ({ signIn, stt }) => {
+  const page = await signIn()
+  // Note what the page asks for each time it opens the microphone.
+  await page.evaluate(() => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+    const asks: unknown[] = []
+    Object.assign(window, { micAsks: asks })
+    navigator.mediaDevices.getUserMedia = (wanted) => {
+      asks.push(wanted?.audio)
+      return real(wanted)
+    }
+  })
+  const asks = () => page.evaluate(() => (window as any).micAsks)
+  // The device's own clean-up of the sound stays on: without it a real phone missed a clap (see app/utils/mic.ts).
+  const cleanedUp = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+
+  await page.getByRole('button', { name: 'Start' }).click()
+  await stt.next()
+  expect(await asks()).toEqual([cleanedUp])
+  await page.getByRole('button', { name: 'Stop' }).click()
+
+  // A voice is learned through the same sound the captions will hear.
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await page.getByRole('button', { name: 'Teach What? my voice' }).click()
+  await page.getByRole('button', { name: 'Begin' }).click()
+  await stt.next()
+  expect(await asks()).toEqual([cleanedUp, cleanedUp])
+})
+
 test('TV mode shows a programme and never saves it', async ({ signIn, stt, admin }) => {
   const page = await signIn()
   await page.getByRole('radio', { name: 'TV' }).click()

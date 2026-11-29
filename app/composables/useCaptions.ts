@@ -23,6 +23,8 @@ const HEARTBEAT_SECONDS = 30
 const SILENCE_PAUSE_MS = 10 * 60 * 1000
 const MAX_LINE_CHARS = 420
 const MAX_LINES_ON_SCREEN = 400
+// A screen that began showing someone's captions by itself goes back to rest this long after they stop.
+const AUTO_WATCH_END_MS = 15 * 1000
 
 function pref(key: string, fallback: string): string {
   try { return localStorage.getItem(key) ?? fallback }
@@ -47,8 +49,13 @@ const fontSize = ref(Number(pref('what:font', '34')) || 34)
 const remainingSeconds = ref<number | null>(null)
 const unsaved = ref(0)
 // Set while this device is showing someone else's live captions instead of
-// using its own microphone. `live` is whether that person is captioning now.
-const watching = ref<{ id: number, username: string, live: boolean } | null>(null)
+// using its own microphone. `live` is whether that person is captioning now;
+// `auto` is whether it began by itself, without anyone on this device asking.
+const watching = ref<{ id: number, username: string, live: boolean, auto: boolean } | null>(null)
+// People whose captions were stopped on this device while they were still
+// captioning. They are not shown again by themselves until they stop and
+// start again, or until someone here asks for them.
+const declinedLive = ref<number[]>([])
 
 let stream: MediaStream | null = null
 let recorder: MediaRecorder | null = null
@@ -65,6 +72,11 @@ let lastSpeechAt = 0
 let reconnectAttempts = 0
 let timers: ReturnType<typeof setInterval>[] = []
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+let autoEndTimer: ReturnType<typeof setTimeout> | null = null
+// The number of the last line read from each person whose captions were shown
+// here. When the connection returns, the server repeats the recent lines; the
+// ones up to this number are already on the screen and in history.
+const lastLineRead = new Map<number, number>()
 let flushing = false
 
 watch(deviceId, v => setPref('what:mic', v))
@@ -190,12 +202,29 @@ function onMessage(raw: string) {
 
   if (msg.type === 'live' && watching.value) {
     watching.value = { ...watching.value, live: !!msg.on }
-    if (!msg.on) { interim.value = ''; clearLineGap(); closeLine() }
+    if (autoEndTimer) { clearTimeout(autoEndTimer); autoEndTimer = null }
+    if (!msg.on) {
+      interim.value = ''
+      clearLineGap()
+      closeLine()
+      // Nobody here asked for these captions, so do not keep the screen awake
+      // waiting for more. The pause allows for a dropped connection on their side.
+      if (watching.value.auto) {
+        autoEndTimer = setTimeout(() => {
+          autoEndTimer = null
+          if (watching.value?.auto && !watching.value.live) stop()
+        }, AUTO_WATCH_END_MS)
+      }
+    }
     return
   }
   if (msg.type === 'sound') {
     if (typeof msg.label === 'string' && typeof msg.text === 'string' && msg.text) addSound(msg.label, msg.text, msg.alert === true)
     return
+  }
+  if (watching.value && msg.type === 'final' && typeof msg.seq === 'number') {
+    if (msg.seq <= (lastLineRead.get(watching.value.id) ?? 0)) return
+    lastLineRead.set(watching.value.id, msg.seq)
   }
   if (provider === 'local') {
     onLocalMessage(msg)
@@ -447,16 +476,29 @@ async function connectWatch() {
 }
 
 /** Show another person's live captions on this device. */
-async function watch$(target: { id: number, username: string }) {
+async function watch$(target: { id: number, username: string }, auto = false) {
   if (wantListening || watching.value) await stop()
   notice.value = ''
-  watching.value = { ...target, live: false }
+  declinedLive.value = declinedLive.value.filter(id => id !== target.id)
+  watching.value = { id: target.id, username: target.username, live: false, auto }
   status.value = 'watching'
   reconnectAttempts = 0
   acquireWakeLock()
   document.addEventListener('visibilitychange', onVisibility)
   timers = [setInterval(flushSaves, 4000)]
   await connectWatch()
+}
+
+/**
+ * Called with the people who share with this person and are captioning now.
+ * If this device is at rest, the first of them is shown without being asked.
+ */
+function autoWatch(liveSharers: { id: number, username: string }[]) {
+  // Someone who has stopped captioning may be shown by themselves next time.
+  declinedLive.value = declinedLive.value.filter(id => liveSharers.some(p => p.id === id))
+  if (status.value !== 'idle' || wantListening || watching.value) return
+  const person = liveSharers.find(p => !declinedLive.value.includes(p.id))
+  if (person) watch$(person, true)
 }
 
 async function start() {
@@ -470,7 +512,7 @@ async function start() {
   status.value = 'connecting'
   wantListening = true
   try {
-    const audio: MediaTrackConstraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    const audio = micConstraints()
     if (deviceId.value) audio.deviceId = { exact: deviceId.value }
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio })
@@ -532,6 +574,9 @@ async function start() {
 
 async function stop(message = '') {
   wantListening = false
+  // Stopped while they were still captioning: that is a "no" until they start afresh.
+  if (watching.value?.live && !declinedLive.value.includes(watching.value.id)) declinedLive.value.push(watching.value.id)
+  if (autoEndTimer) { clearTimeout(autoEndTimer); autoEndTimer = null }
   watching.value = null
   timers.forEach(clearInterval)
   timers = []
@@ -597,6 +642,8 @@ export function useCaptions() {
     listenMode: readonly(listenMode),
     setListenMode,
     watch: watch$,
+    autoWatch,
+    declinedLive: readonly(declinedLive),
     start,
     stop,
     changeDevice,

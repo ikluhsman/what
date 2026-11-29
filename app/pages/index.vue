@@ -23,6 +23,9 @@ const toast = useToast()
 const live = ref<{ available: boolean, knownVoices: number, people: Person[] }>({ available: false, knownVoices: 0, people: [] })
 const sharedWithMe = computed(() => live.value.people.filter(p => p.sharesWithMe))
 const liveNow = computed(() => sharedWithMe.value.filter(p => p.live))
+// Captions shared with this person appear by themselves. The offer below is
+// only for someone whose captions were stopped here while they were still going.
+const liveOffers = computed(() => listening.value ? [] : liveNow.value.filter(p => cap.declinedLive.value.includes(p.id)))
 const watchingMe = computed(() => live.value.people.filter(p => p.watchingMe).map(p => p.username))
 let liveTimer: ReturnType<typeof setInterval> | undefined
 
@@ -46,7 +49,8 @@ function chooseListen(mode: typeof LISTEN_MODES[number]) {
 async function loadLive() {
   if (document.visibilityState !== 'visible') return
   try { live.value = await $fetch('/api/live') }
-  catch { /* keep what we have; the next tick retries */ }
+  catch { return /* keep what we have; the next tick retries */ }
+  cap.autoWatch(liveNow.value)
 }
 
 async function setShare(person: Person, on: boolean) {
@@ -156,7 +160,7 @@ onBeforeUnmount(() => clearInterval(liveTimer))
     />
 
     <UAlert
-      v-for="person in (listening ? [] : liveNow)"
+      v-for="person in liveOffers"
       :key="person.id"
       class="mx-3 mb-2"
       color="primary"

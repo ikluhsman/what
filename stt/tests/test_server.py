@@ -187,6 +187,96 @@ class InterimRequests(unittest.TestCase):
         self.assertEqual(len(jobs(s)), 1)
 
 
+class FollowingAVoice(unittest.TestCase):
+    """For callers that follow one voice through sound that never pauses (recent=1)."""
+
+    def test_the_last_three_seconds_are_described_once_there_is_something_before_them(self):
+        s = make_stream(speakers=True, recent=True)
+        hear(s, (QUIET, 12), (SPEECH, 100))  # 9 frames of lead-in + 100 of speech: 3.5 s
+        s.request_interim()
+        (job,) = jobs(s)
+        self.assertEqual(len(job), 4, "three seconds would be nearly all of it")
+
+        hear(s, (SPEECH, 30))  # 4.4 s
+        s.request_interim()
+        (kind, utterance, audio, voiced, recent), = jobs(s)
+        start, recent_voiced = recent
+        self.assertEqual(len(audio) - start, 93 * server.FRAME, "the last three seconds, in whole frames")
+        self.assertEqual(start, (9 + 130 - 93) * server.FRAME)
+        self.assertAlmostEqual(recent_voiced, 93 * 0.032, places=3)
+
+    def test_not_unless_asked_and_not_without_voiceprints(self):
+        for kwargs in ({"speakers": True}, {"recent": True}, {}):
+            s = make_stream(**kwargs)
+            hear(s, (QUIET, 12), (SPEECH, 200))
+            s.request_interim()
+            (job,) = jobs(s)
+            self.assertEqual(len(job), 4, kwargs)
+
+    def test_not_when_the_last_three_seconds_hold_little_speech(self):
+        s = make_stream(speakers=True, recent=True)
+        hear(s, (QUIET, 12), (SPEECH, 100), (UNSURE, 60))  # the last 3 s: 33 frames of speech, about a second
+        s.request_interim()
+        (job,) = jobs(s)
+        self.assertEqual(len(job), 4)
+
+    def test_a_cut_ends_the_utterance_at_a_point_in_the_past_and_carries_on_from_there(self):
+        s = make_stream(speakers=True, recent=True)
+        hear(s, (QUIET, 12), (SPEECH, 200))  # 9 of lead-in + 200 of speech
+        s.cut(0, 100 * server.FRAME / server.SAMPLE_RATE)
+        (kind, utterance, audio, voiced), = jobs(s)
+        self.assertEqual((kind, utterance), ("final", 0))
+        self.assertEqual(len(audio), 100 * server.FRAME)
+        self.assertAlmostEqual(voiced, 91 * 0.032, places=3)  # the lead-in was not speech
+
+        self.assertTrue(s.in_speech)
+        self.assertEqual(s.utterance, 1)
+        self.assertAlmostEqual(s.voiced_ms, 109 * 32.0, places=3)
+        s.request_interim()
+        (kind, utterance, audio, _), = jobs(s)
+        self.assertEqual((kind, utterance, len(audio)), ("interim", 1, 109 * server.FRAME))
+
+        hear(s, (QUIET, 19))
+        (kind, utterance, audio, voiced), = jobs(s)
+        self.assertEqual((kind, utterance, len(audio)), ("final", 1, (109 + 19) * server.FRAME))
+        self.assertAlmostEqual(voiced, 109 * 0.032, places=3)
+
+    def test_a_cut_that_leaves_no_speech_behind_reports_nothing_for_that_part(self):
+        s = make_stream(speakers=True, recent=True)
+        hear(s, (QUIET, 12), (SPEECH, 100))
+        s.cut(0, 9 * server.FRAME / server.SAMPLE_RATE)  # only the quiet lead-in comes before
+        (kind, utterance, audio, voiced), = jobs(s)
+        self.assertEqual((kind, utterance, audio, voiced), ("final", 0, None, 0.0))
+        self.assertEqual(s.utterance, 1)
+
+    def test_a_cut_that_makes_no_sense_is_ignored(self):
+        s = make_stream(speakers=True, recent=True)
+        s.cut(0, 1.0)  # nothing is being said
+        hear(s, (QUIET, 12), (SPEECH, 100))
+        s.cut(3, 1.0)       # some other utterance: this one ended and another began in the meantime
+        s.cut(0, 0.0)       # nothing before the cut
+        s.cut(0, 60.0)      # later than now
+        s.cut(0, -2.0)
+        self.assertEqual(jobs(s), [])
+        self.assertEqual((s.utterance, len(s.frames)), (0, 109))
+
+        plain = make_stream(speakers=True)  # did not ask to follow a voice
+        hear(plain, (QUIET, 12), (SPEECH, 100))
+        plain.cut(0, 1.0)
+        self.assertEqual(jobs(plain), [])
+
+    def test_requests_arrive_as_json_text_and_rubbish_is_ignored(self):
+        s = make_stream(speakers=True, recent=True)
+        hear(s, (QUIET, 12), (SPEECH, 100))
+        for rubbish in ("", "not json", "[1, 2]", "7", '{"type": "cut"}', '{"type": "cut", "utterance": "x", "at": 1}',
+                        '{"type": "cut", "utterance": 0, "at": null}', '{"type": "dance", "utterance": 0, "at": 1}'):
+            s.command(rubbish)
+        self.assertEqual(jobs(s), [], "none of those is a request")
+        s.command('{"type": "cut", "utterance": 0, "at": 1.6}')
+        (kind, utterance, audio, _), = jobs(s)
+        self.assertEqual((kind, utterance, len(audio)), ("final", 0, 50 * server.FRAME))
+
+
 class SendingResults(unittest.IsolatedAsyncioTestCase):
     async def run_worker(self, stream, expected):
         task = asyncio.create_task(stream.worker())
@@ -218,6 +308,26 @@ class SendingResults(unittest.IsolatedAsyncioTestCase):
             sent = await self.run_worker(s, 1)
             self.assertEqual(sent, [{"type": "final", "text": ""}])
 
+    async def test_an_interim_says_which_utterance_it_is_when_a_voice_is_being_followed(self):
+        s = make_stream(speakers=True, recent=True)
+        audio = np.zeros(5 * 16000, dtype=np.float32)
+        seen = []
+
+        def interim(a, v, want, recent=None):
+            seen.append(recent)
+            return {"text": "so far"} if recent is None else {"text": "so far", "recent": [0.5], "recent_voiced": recent[1], "recent_from": 2.0}
+
+        with mock.patch.object(server, "interim", interim):
+            s.utterance = 6
+            s.jobs.put_nowait(("interim", 6, audio, 0.5))
+            s.jobs.put_nowait(("interim", 6, audio, 4.0, (32000, 2.5)))
+            sent = await self.run_worker(s, 2)
+        self.assertEqual(seen, [None, (32000, 2.5)])
+        self.assertEqual(sent, [
+            {"type": "interim", "text": "so far", "utterance": 6},
+            {"type": "interim", "text": "so far", "recent": [0.5], "recent_voiced": 2.5, "recent_from": 2.0, "utterance": 6},
+        ])
+
     async def test_an_interim_with_no_words_is_not_sent(self):
         s = make_stream()
         with mock.patch.object(server, "interim", lambda a, v, want: {"text": ""}), \
@@ -245,6 +355,18 @@ class Results(unittest.TestCase):
             self.assertNotIn("embedding", server.interim(tone, 5.0, False))
         with mock.patch.object(server, "transcribe", lambda a: ""):
             self.assertNotIn("embedding", server.finalize(tone, 5.0, True))
+
+    def test_the_voice_of_the_last_few_seconds_is_added_to_an_interim_when_asked_for(self):
+        heard = []
+        five_seconds = np.arange(5 * 16000, dtype=np.float32)
+        with mock.patch.object(server, "transcribe", lambda a: "Hello."), \
+             mock.patch.object(server, "embed", lambda audio: heard.append(len(audio)) or [0.0, 1.0]):
+            out = server.interim(five_seconds, 4.0, True, (2 * 16000, 2.5))
+            self.assertEqual(heard, [5 * 16000, 3 * 16000], "the whole of it, then only the part from the given point")
+            self.assertEqual((out["recent"], out["recent_voiced"], out["recent_from"]), ([0.0, 1.0], 2.5, 2.0))
+            self.assertNotIn("recent", server.interim(five_seconds, 4.0, True))
+            self.assertNotIn("recent", server.interim(five_seconds, 4.0, False, (2 * 16000, 2.5)))
+            self.assertNotIn("recent", server.interim(five_seconds, 1.4, True, (2 * 16000, 1.4)))
 
     def test_nothing_is_added_when_the_voice_model_is_switched_off(self):
         with mock.patch.object(server, "speaker_session", None), mock.patch.object(server, "transcribe", lambda a: "Hello."):

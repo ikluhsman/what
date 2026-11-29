@@ -11,6 +11,8 @@ function watcher(userId: number) {
   }
 }
 const final = (text: string) => JSON.stringify({ type: 'final', text })
+/** A finished line as a watcher receives it: numbered. */
+const line = (text: string) => ({ type: 'final', text, seq: expect.any(Number) })
 const interim = (text: string) => JSON.stringify({ type: 'interim', text })
 
 // Each test uses its own owner id, because the hub is shared module state.
@@ -26,7 +28,7 @@ describe('live sharing hub', () => {
     publish(owner, interim('Hel'), false)
     publish(owner, final('Hello.'), true)
     expect(isLive(owner)).toBe(true)
-    expect(w.got.slice(1)).toEqual([{ type: 'live', on: true }, { type: 'interim', text: 'Hel' }, { type: 'final', text: 'Hello.' }])
+    expect(w.got.slice(1)).toEqual([{ type: 'live', on: true }, { type: 'interim', text: 'Hel' }, line('Hello.')])
 
     setLive(owner, false)
     expect(w.got.at(-1)).toEqual({ type: 'live', on: false })
@@ -40,8 +42,32 @@ describe('live sharing hub', () => {
     publish(owner, interim('Tw'), false)
     const late = watcher(2)
     addWatcher(owner, 'late', late.handle)
-    expect(late.got).toEqual([{ type: 'live', on: true }, { type: 'final', text: 'One.' }])
+    expect(late.got).toEqual([{ type: 'live', on: true }, line('One.')])
     removeWatcher(owner, 'late')
+    setLive(owner, false)
+  })
+
+  it('numbers finished lines, so a watcher who comes back can tell which ones it has had', () => {
+    const owner = 107
+    setLive(owner, true)
+    const first = watcher(9)
+    addWatcher(owner, 'first', first.handle)
+    publish(owner, final('One.'), true)
+    publish(owner, interim('Tw'), false)
+    publish(owner, JSON.stringify({ type: 'final', text: '' }), false) // "forget the half-finished words": not a line
+    publish(owner, final('Two.'), true)
+    const [one, two] = first.got.filter(m => m.type === 'final' && m.text)
+    expect(two.seq).toBeGreaterThan(one.seq)
+    expect(first.got.filter(m => m !== one && m !== two).every(m => m.seq === undefined)).toBe(true)
+
+    // The connection drops and returns: the same lines come again with the same numbers.
+    removeWatcher(owner, 'first')
+    const back = watcher(9)
+    addWatcher(owner, 'back', back.handle)
+    expect(back.got.slice(1)).toEqual([one, two])
+    publish(owner, final('Three.'), true)
+    expect(back.got.at(-1).seq).toBeGreaterThan(two.seq)
+    removeWatcher(owner, 'back')
     setLive(owner, false)
   })
 
@@ -52,7 +78,7 @@ describe('live sharing hub', () => {
     const a = watcher(3)
     addWatcher(owner, 'a', a.handle)
     expect(a.got).toHaveLength(41)
-    expect(a.got[1]).toEqual({ type: 'final', text: 'Line 6.' })
+    expect(a.got[1]).toEqual(line('Line 6.'))
     removeWatcher(owner, 'a')
 
     setLive(owner, false)
@@ -94,7 +120,7 @@ describe('live sharing hub', () => {
 
     setLive(owner, true)
     publish(owner, final('Still here.'), true)
-    expect(mum.got.at(-1)).toEqual({ type: 'final', text: 'Still here.' })
+    expect(mum.got.at(-1)).toEqual(line('Still here.'))
     expect(dad.got.at(-1)).toEqual({ type: 'live', on: false })
     removeWatcher(owner, 'mum')
     setLive(owner, false)
@@ -108,7 +134,7 @@ describe('live sharing hub', () => {
     addWatcher(owner, 'ok', ok.handle)
     setLive(owner, true)
     expect(() => publish(owner, final('Hello.'), true)).not.toThrow()
-    expect(ok.got.at(-1)).toEqual({ type: 'final', text: 'Hello.' })
+    expect(ok.got.at(-1)).toEqual(line('Hello.'))
     removeWatcher(owner, 'broken')
     removeWatcher(owner, 'ok')
     setLive(owner, false)

@@ -18,6 +18,19 @@ has a second and a half of speech, so a caller can decide early whose voice it i
 ResNet34) that a caller can compare by cosine similarity to tell voices apart.
 This server keeps no fingerprints and does not know who anyone is.
 
+With /ws?speakers=1&recent=1 a caller can follow one voice through sound that
+never pauses (someone talking over a television). Once an utterance is more
+than four seconds long, its interim messages also carry:
+                       "utterance": 7          which utterance this is
+                       "recent": [...]         a fingerprint of only its last three seconds
+                       "recent_voiced": 2.1    seconds of speech in those three
+                       "recent_from": 5.184    where they begin, in seconds from its start
+and the caller may send one kind of text frame:
+                       {"type": "cut", "utterance": 7, "at": 5.184}
+which ends that utterance at that point (it gets its final message as usual)
+and carries on with what came after as the next one. A cut for an utterance
+that has already ended does nothing.
+
 With /ws?sounds=1 the last few seconds of audio are also checked once a second
 for everyday sounds, and one is reported when it starts:
                        {"type": "sound", "label": "doorbell", "text": "Doorbell",
@@ -73,6 +86,11 @@ SOUNDS_ENABLED = os.environ.get("STT_SOUNDS", "1") != "0"
 EMBED_MIN_VOICED_S = 1.0
 EMBED_MAX_S = 12.0
 INTERIM_EMBED_MIN_VOICED_S = 1.5
+# For clients that follow one voice through unbroken sound (someone talking over a
+# television): interim results also carry a voiceprint of just the last few seconds.
+RECENT_S = 3.0                   # how much of the end of the utterance it covers
+RECENT_MIN_VOICED_S = 1.5        # ...of which at least this much must be speech
+RECENT_MIN_BEFORE_S = 1.0        # not sent until the utterance has this much before that part
 
 # Utterance cutting per profile: (pause that ends it, length after which a short pause ends it, hard cut).
 PROFILES = {
@@ -183,12 +201,18 @@ def embed(audio: np.ndarray) -> list[float]:
     return [round(float(v), 5) for v in vec]
 
 
-def interim(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
+def interim(audio: np.ndarray, voiced_s: float, want_embedding: bool, recent: tuple | None = None) -> dict:
+    """`recent` is (sample where the last few seconds begin, seconds of speech in them), when wanted."""
     out = {"text": transcribe(audio)}
     if want_embedding and speaker_session is not None and out["text"] and voiced_s >= INTERIM_EMBED_MIN_VOICED_S:
         try:
             out["embedding"] = embed(audio)
             out["voiced"] = round(voiced_s, 2)
+            if recent is not None:
+                start, recent_voiced_s = recent
+                out["recent"] = embed(audio[start:])
+                out["recent_voiced"] = round(recent_voiced_s, 2)
+                out["recent_from"] = round(start / SAMPLE_RATE, 3)
         except Exception as err:  # noqa: BLE001
             log.warning("Voice fingerprint failed: %s", err)
     return out
@@ -209,9 +233,11 @@ def finalize(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
 class Stream:
     """One listening session: cuts audio into utterances and recognises them."""
 
-    def __init__(self, ws, speakers: bool = False, profile: str = "", sounds_wanted: bool = False):
+    def __init__(self, ws, speakers: bool = False, profile: str = "", sounds_wanted: bool = False, recent: bool = False):
         self.ws = ws
         self.speakers = speakers
+        # Also describe the voice of the last few seconds, and accept "cut" requests.
+        self.recent_wanted = recent and speakers
         # Everyday sounds: the last few seconds are kept and checked once a second.
         self.sounds_wanted = sounds_wanted
         self.recent = np.zeros(0, dtype=np.float32)
@@ -226,6 +252,7 @@ class Stream:
         self.pending = np.zeros(0, dtype=np.float32)
         self.preroll: deque[np.ndarray] = deque(maxlen=PREROLL_FRAMES)
         self.frames: list[np.ndarray] = []
+        self.voiced: list[bool] = []     # for each frame of the utterance: was it speech?
         self.in_speech = False
         self.voiced_ms = 0.0
         self.silence_ms = 0.0
@@ -281,6 +308,7 @@ class Stream:
             if p >= SPEECH_ON:
                 self.in_speech = True
                 self.frames = list(self.preroll)
+                self.voiced = [False] * (len(self.frames) - 1) + [True]
                 self.preroll.clear()
                 self.voiced_ms = FRAME_MS
                 self.silence_ms = 0.0
@@ -288,6 +316,7 @@ class Stream:
             return
 
         self.frames.append(frame)
+        self.voiced.append(p >= SPEECH_ON)
         if p >= SPEECH_OFF:
             self.silence_ms = 0.0
             if p >= SPEECH_ON:
@@ -304,6 +333,7 @@ class Stream:
         frames, voiced = self.frames, self.voiced_ms
         finished = self.utterance
         self.frames = []
+        self.voiced = []
         self.in_speech = False
         self.voiced_ms = 0.0
         self.silence_ms = 0.0
@@ -321,7 +351,42 @@ class Stream:
         if self.voiced_ms < MIN_VOICED_MS or len(self.frames) - self.interim_len < 8:
             return
         self.interim_len = len(self.frames)
-        self.jobs.put_nowait(("interim", self.utterance, np.concatenate(self.frames), self.voiced_ms / 1000))
+        job = ("interim", self.utterance, np.concatenate(self.frames), self.voiced_ms / 1000)
+        if self.recent_wanted:
+            keep = int(RECENT_S * SAMPLE_RATE / FRAME)
+            before = len(self.frames) - keep
+            recent_voiced_s = sum(self.voiced[-keep:]) * FRAME_MS / 1000
+            if before * FRAME >= RECENT_MIN_BEFORE_S * SAMPLE_RATE and recent_voiced_s >= RECENT_MIN_VOICED_S:
+                job += ((before * FRAME, recent_voiced_s),)
+        self.jobs.put_nowait(job)
+
+    def command(self, raw: str):
+        """A request from the client, as JSON text. There is one: {"type": "cut", "utterance": n, "at": seconds}."""
+        try:
+            msg = json.loads(raw)
+            if isinstance(msg, dict) and msg.get("type") == "cut":
+                self.cut(int(msg["utterance"]), float(msg["at"]))
+        except (ValueError, TypeError, KeyError):
+            pass
+
+    def cut(self, utterance: int, at_s: float):
+        """End the utterance in progress `at_s` seconds after it began, and carry on
+        with what came after that as a new one. For when the voice has changed
+        without a pause: the client can then treat the two parts differently."""
+        if not self.recent_wanted or not self.in_speech or utterance != self.utterance:
+            return  # it has ended by itself in the meantime
+        at = int(round(at_s * SAMPLE_RATE / FRAME))
+        if at <= 0 or at >= len(self.frames):
+            return
+        head, head_voiced_ms = self.frames[:at], sum(self.voiced[:at]) * FRAME_MS
+        self.frames, self.voiced = self.frames[at:], self.voiced[at:]
+        self.voiced_ms = sum(self.voiced) * FRAME_MS
+        self.interim_len = 0
+        self.utterance += 1
+        if head_voiced_ms >= MIN_VOICED_MS:
+            self.jobs.put_nowait(("final", utterance, np.concatenate(head), head_voiced_ms / 1000))
+        else:
+            self.jobs.put_nowait(("final", utterance, None, 0.0))
 
     async def ticker(self):
         while True:
@@ -331,13 +396,15 @@ class Stream:
     async def worker(self):
         loop = asyncio.get_running_loop()
         while True:
-            kind, utterance, audio, voiced_s = await self.jobs.get()
+            kind, utterance, audio, voiced_s, *recent = await self.jobs.get()
             if kind == "interim":
                 if utterance != self.utterance:
                     continue  # that utterance already ended; its final is queued
-                message = await loop.run_in_executor(gpu, interim, audio, voiced_s, self.speakers)
+                message = await loop.run_in_executor(gpu, interim, audio, voiced_s, self.speakers, *recent)
                 if utterance != self.utterance or not message["text"]:
                     continue
+                if self.recent_wanted:
+                    message["utterance"] = utterance  # so that a "cut" request can say which one it means
                 await self.ws.send(json.dumps({"type": "interim", **message}))
             elif audio is None:
                 await self.ws.send(json.dumps({"type": "final", "text": ""}))
@@ -357,6 +424,7 @@ async def handle(ws):
         speakers="speakers=1" in params,
         profile="tv" if "profile=tv" in params else "",
         sounds_wanted="sounds=1" in params and sound_tagger is not None,
+        recent="recent=1" in params,
     )
     tasks = [asyncio.create_task(stream.worker()), asyncio.create_task(stream.ticker())]
     if stream.sounds_wanted:
@@ -366,6 +434,8 @@ async def handle(ws):
         async for message in ws:
             if isinstance(message, (bytes, bytearray)):
                 stream.feed(bytes(message))
+            else:
+                stream.command(message)
     except ConnectionClosed:
         pass
     finally:
