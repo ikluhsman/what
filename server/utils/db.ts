@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS live_shares (
 // Columns added after the first release. SQLite has no ADD COLUMN IF NOT EXISTS.
 const ADDED_COLUMNS: [table: string, column: string, definition: string][] = [
   ['users', 'voice_labels', 'INTEGER NOT NULL DEFAULT 1'],
+  ['users', 'sound_labels', 'INTEGER NOT NULL DEFAULT 1'],
   ['segments', 'speaker_name', 'TEXT']
 ]
 
@@ -84,6 +85,7 @@ export interface UserRow {
   retention_hours: number
   keyterms: string
   voice_labels: number
+  sound_labels: number
   session_version: number
   created_at: number
 }

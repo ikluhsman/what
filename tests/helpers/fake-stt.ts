@@ -22,6 +22,8 @@ export interface SttConnection {
   open: boolean
   interim: (text: string, utterance?: Utterance) => void
   final: (text: string, utterance?: Utterance) => void
+  /** An everyday sound. Sent only when the app asked for sounds, as the real container does. */
+  sound: (label: string, text: string, alert?: boolean) => void
 }
 
 export interface FakeStt {
@@ -56,6 +58,9 @@ export async function startFakeStt(): Promise<FakeStt> {
         const msg: Record<string, unknown> = { type: 'final', text, voiced: u.voiced ?? 3, level: u.level ?? -25 }
         if (wantsVoices && u.voice && text) msg.embedding = u.voice
         ws.send(JSON.stringify(msg))
+      },
+      sound(label, text, alert = false) {
+        if (params.get('sounds') === '1') ws.send(JSON.stringify({ type: 'sound', label, text, alert, score: 0.87 }))
       }
     }
     ws.on('message', (data, isBinary) => { if (isBinary) conn.bytes += (data as Buffer).length })

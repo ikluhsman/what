@@ -43,13 +43,23 @@ The owner does not want conversations leaving the network, so local speech is no
 
 ### Test suite (built 2026-11-28)
 
-- 130 tests: 36 unit, 53 API, 16 browser, 25 for the speech container, plus 3 optional ones against the running container with a real recording. Commands and what each layer covers are in the README under Tests.
+- 160 tests after sound labels were added: 36 unit, 58 API, 18 browser, 48 for the speech container, plus 4 optional ones against the running container with a real recording. Commands and what each layer covers are in the README under Tests.
 - Checked: all pass; the browser tests passed three times in a row; six rules were deliberately broken one at a time (voice match threshold, a voiceprint leaking to the browser, history readable by another account, live captions readable without a share, changing your own permission, unknown voices passing in Known voices mode) and each was caught.
 - Writing the tests found three faults, all fixed:
   1. When the speech container could not be reached, the relay never closed the browser's connection, so the screen said "Listening" indefinitely. Node's WebSocket raises only `error`, not `close`, for a connection that never opens. The screen now says "Reconnecting" and retries.
   2. Messages (toasts) appeared at the bottom of the screen and covered Start and Stop on a phone for five seconds, for instance right after choosing a listening mode. They now appear just below the header.
   3. The speech container corrupted audio sent in pieces with an odd number of bytes. The app's own browser code never does that, so only other programs using the container were affected.
 - Not covered: Safari and Firefox (Chromium only); the Deepgram path beyond what the app decides before contacting Deepgram; the `cpu` profile; real microphones, rooms and phones; the nginx/HTTPS setup; CI.
+
+### Sound labels (built 2026-11-28, owner's request)
+
+- The speech container reports everyday sounds; the app shows them between the captions (alerts in a stronger colour, with a vibration), saves them to history in square brackets, shows only alerts in Known voices mode, and has a per-person switch in Settings. The list is in `stt/sounds.py`.
+- Model: Zipformer audio tagging, small, from the k2 project (Apache 2.0, 27 MB, about 0.1 s of one CPU core per second of audio). The first choice, CED, recognised the samples well but its code repository says GPL-3.0 while its model page says Apache-2.0, so it was dropped. The owner asked whether the project could simply change licence: it could, but the Apache model also did better on the same clips (69 against 47 of 90 before tuning), so there was no reason to.
+- Measured with `stt/sounds.py` as committed, playing each clip through the same once-a-second, four-second window the server uses: 162 clips of 27 kinds from the ESC-50 research set (not in the repository: its licence is non-commercial) and five recordings of speech. 89 of 96 expected sounds were announced. Misses: alarm clock 3 of 6, car horn, thunder, sneezing and breaking glass 1 of 6 each. Wrong alerts: 2 (alarm clock announced as phone and as smoke alarm). Other wrong labels on 12 kinds of non-target noise (72 clips): thunder for rain and for wind, music for church bells, dog and whistling for a creaking door. Speech only: nothing announced.
+- Checked live against the running container: a dog bark was announced 0.9 s in, a smoke alarm 0.9 s in as an alert, laughter among speech at 1.9 s, and plain speech produced no sounds. The screen was checked at 412 px.
+- Not yet checked: a real doorbell and a real phone ringing (no recordings were available, so those two thresholds are untested); real rooms; whether vibration works on the owner's phones; how often labels are wrong over an evening of ordinary use.
+- Open question for the owner: captions pause themselves after ten minutes without speech (a sound now also counts). That was to protect cloud credit. With local speech and sound alerts it may be better to keep listening, at the cost of battery and about 115 MB an hour of data.
+- To re-measure after changing thresholds: fetch ESC-50 (`github.com/karolpiczak/ESC-50`, `meta/esc50.csv` and `audio/`), and for each clip feed one-second steps of a four-second window to `sounds.Tagger(...).scores()` and `SoundTracker.update()`, as `stt/tests/test_sounds.py` does for the example recordings in the image.
 
 ### On the back burner: second-microphone merge (owner's idea)
 
@@ -69,10 +79,10 @@ The owner asked whether the app could run on an Android Auto screen. It cannot: 
 
 ## Next steps, in order
 
-1. Publish the two images to ghcr.io with a GitHub Actions workflow, and run the tests in CI in the same change (needs `gh auth login` on the owner's machine).
-2. Try live sharing on two real phones, and decide whether a reader's device should show a named person's captions automatically instead of offering a banner.
-3. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
-4. Create his account and have the family teach their voices.
+1. Try live sharing on two real phones, and decide whether a reader's device should show a named person's captions automatically instead of offering a banner.
+2. Test on the father's phone in a real conversation; tune text size defaults and line-breaking from what he finds readable.
+3. Create his account and have the family teach their voices.
+4. Tag a first release (`git tag v0.2.0 && git push origin v0.2.0`) once the above has settled; that publishes `:0.2.0` and `:latest`.
 
 ## Decisions already made (and why)
 
@@ -87,8 +97,9 @@ The owner asked whether the app could run on an Android Auto screen. It cannot: 
 
 - **Provider adapter.** The plan was to compare Deepgram with AssemblyAI Universal-Streaming and Soniox on real conversations. Deepgram specifics currently live in `server/api/stt/token.post.ts` and `onMessage()` in `useCaptions.ts`; extract an interface before adding a second provider.
 - Unsaved lines are queued in memory only; a page reload while offline loses them. Consider persisting the queue.
-- **Sound labels.** The owner asked whether laughter, whistling, birds, a dog barking and similar sounds could be detected. Not today: only speech is recognised. It would take a sound-event classifier (the kind trained on AudioSet, a few hundred everyday sounds) running beside the recogniser in the speech container, sending messages such as `{"type": "sound", "label": "dog barking"}` to be shown like the bracketed notes in television captions. Useful beyond interference: a doorbell, a phone ringing, a smoke alarm. Not yet investigated: which model (size, licence, an ONNX export), how often it is wrong in a living room, and how to keep it from flooding the screen. It labels the noise; it does not remove it from the speech.
-- No linter or type checker. No CI yet: the tests run locally only (planned together with publishing the images).
+- **Mobile data.** The phone sends raw audio the whole time it is listening, silence included: 32 kB a second, about 115 MB an hour. That is nothing on home Wi-Fi and a real cost on a phone plan. Two ways to cut it, which can be combined: run the speech detector on the phone and send audio only while someone is talking (what Google's Live Transcribe did to save data; helps most in quiet rooms and costs some battery), or compress the audio before sending (roughly ten times smaller all the time; needs a browser audio encoder, whose support on iPhone Safari has not been checked, and decoding on the server). The owner wants this on the list; worth doing once the app is used away from home.
+- No linter or type checker.
+- CI and publishing (2026-11-28): `.github/workflows/ci.yml` passed on its first run (tests 74 s, app image 54 s, speech image 230 s) and published `ghcr.io/ikluhsman/what:main` and `ghcr.io/ikluhsman/what-stt:main`, both pullable without signing in. Images are 64-bit Intel/AMD only. A failed step's log text can only be read when signed in to GitHub (`gh auth login` is still not done on the owner's machine); the step name is visible without.
 - The daily cap trusts the browser's heartbeats. Server-side metering would need the audio relayed through the backend.
 - No export of a conversation (copy or share) yet.
 - A screen that shows only the latest sentence in very large type might suit a phone held at arm's length.

@@ -37,6 +37,7 @@ services:
     restart: unless-stopped
     environment:
       STT_MODEL: ${STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+      STT_SOUNDS: ${STT_SOUNDS:-1}
     networks:
       default:
         aliases: [stt]
@@ -58,6 +59,7 @@ services:
     profiles: ["cpu"]
     environment:
       STT_MODEL: ${STT_MODEL:-nemo-parakeet-tdt-0.6b-v2}
+      STT_SOUNDS: ${STT_SOUNDS:-1}
       STT_DEVICE: cpu
     deploy: {}
 

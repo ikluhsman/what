@@ -19,12 +19,14 @@ function pcmOf(wavPath: string): Buffer {
 }
 
 interface Final { text: string, voiced?: number, level?: number, embedding?: number[] }
+interface Heard { finals: Final[], interims: number, sounds: string[] }
 
 /** Plays the recording into the container as fast as it will take it and collects the finished sentences. */
-function transcribe(url: string): Promise<{ finals: Final[], interims: number }> {
+function transcribe(url: string): Promise<Heard> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url)
     const finals: Final[] = []
+    const sounds: string[] = []
     let interims = 0
     const giveUp = setTimeout(() => { ws.close(); reject(new Error(`No complete transcript within 60 s. Got: ${JSON.stringify(finals.map(f => f.text))}`)) }, 60_000)
     ws.on('error', reject)
@@ -35,12 +37,13 @@ function transcribe(url: string): Promise<{ finals: Final[], interims: number }>
     ws.on('message', (raw) => {
       const msg = JSON.parse(raw.toString())
       if (msg.type === 'interim') interims++
+      if (msg.type === 'sound') sounds.push(msg.label)
       if (msg.type !== 'final') return
       finals.push(msg)
       if (finals.map(f => f.text).join(' ').toLowerCase().includes('for your country')) {
         clearTimeout(giveUp)
         ws.close()
-        resolve({ finals, interims })
+        resolve({ finals, interims, sounds })
       }
     })
   })
@@ -53,6 +56,7 @@ describe.skipIf(!URL_)('the speech container, with real speech', () => {
     const health = await (await fetch(URL_!.replace(/^ws/, 'http').replace(/\/ws.*$/, '/health'))).json()
     expect(health.ok).toBe(true)
     expect(health.speakers).toBe(true)
+    expect(health.sounds).toBe(true)
     if (EXPECT_DEVICE) expect(health.device, 'the container is not on the expected device').toBe(EXPECT_DEVICE)
   })
 
@@ -80,5 +84,11 @@ describe.skipIf(!URL_)('the speech container, with real speech', () => {
     expect(dot(prints[0]!, prints.at(-1)!)).toBeGreaterThan(0.45)
     // Sentences with under a second of speech carry none.
     for (const f of finals) if ((f.voiced ?? 0) < 1) expect(f.embedding).toBeUndefined()
+  }, 90_000)
+
+  it('does not mistake a man speaking for any other sound', async () => {
+    const { finals, sounds } = await transcribe(`${URL_}?sounds=1`)
+    expect(finals.length).toBeGreaterThan(0)
+    expect(sounds).toEqual([])
   }, 90_000)
 })

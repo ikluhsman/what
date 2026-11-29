@@ -3,3 +3,4 @@ onnxruntime-gpu[cuda,cudnn]>=1.27
 numpy
 websockets>=15
 kaldi-native-fbank>=1.20
+sherpa-onnx>=2.0,<3

@@ -6,6 +6,7 @@ export default defineEventHandler(async (event) => {
     retentionHours: user.retention_hours,
     keyterms: user.keyterms,
     voiceLabels: !!user.voice_labels,
+    soundLabels: !!user.sound_labels,
     // Voice labels and the word list depend on which speech service is in use.
     localSpeech: appConfig().sttProvider === 'local',
     dailyMinutes: cap || null,

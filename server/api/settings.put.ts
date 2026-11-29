@@ -2,7 +2,7 @@ import { RETENTION_HOURS } from '#shared/retention'
 
 export default defineEventHandler(async (event) => {
   const user = await requireUser(event)
-  const body = await readBody<{ retentionHours?: number, keyterms?: string, voiceLabels?: boolean }>(event)
+  const body = await readBody<{ retentionHours?: number, keyterms?: string, voiceLabels?: boolean, soundLabels?: boolean }>(event)
   const db = useDb()
 
   if (body?.retentionHours !== undefined) {
@@ -25,6 +25,10 @@ export default defineEventHandler(async (event) => {
     db.prepare('UPDATE users SET voice_labels = ? WHERE id = ?').run(body.voiceLabels ? 1 : 0, user.id)
   }
 
+  if (body?.soundLabels !== undefined) {
+    db.prepare('UPDATE users SET sound_labels = ? WHERE id = ?').run(body.soundLabels ? 1 : 0, user.id)
+  }
+
   const fresh = findUserById(user.id)!
-  return { retentionHours: fresh.retention_hours, keyterms: fresh.keyterms, voiceLabels: !!fresh.voice_labels }
+  return { retentionHours: fresh.retention_hours, keyterms: fresh.keyterms, voiceLabels: !!fresh.voice_labels, soundLabels: !!fresh.sound_labels }
 })

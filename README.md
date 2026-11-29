@@ -9,6 +9,7 @@ Live captions for conversations, for people who are hard of hearing. Open it on 
 - Saved history with search, kept for 6 hours, 12 hours, 1 day, 7 days or 30 days (each person chooses). Text only; audio is never stored.
 - A "Save" switch on the caption screen for conversations that should not be kept.
 - Shows who is speaking: people with an account can teach it their voice and are shown by name; other voices are Speaker 1, Speaker 2 and so on. Can be switched off.
+- Notes everyday sounds between the captions, as television captions do: a doorbell, knocking, a phone ringing, a smoke alarm, laughter, music, a dog barking. The ones worth interrupting for also make a phone vibrate. (Local speech only; can be switched off.)
 - Live sharing: one device listens while the people you choose read the same captions on their own phone or tablet, for example a relative carrying the phone around the room. (Local speech only.)
 - A three-way switch for what to listen to: **Everyone**, **Known voices** (only people who have taught it their voice, so the TV, the radio and strangers are left out) or **TV** (captions for a programme, never saved). (Local speech only.)
 - Adjustable text size and a microphone picker.
@@ -29,6 +30,10 @@ browser ──(finished sentences)──▶ What? server ──▶ SQLite file
 The speech container is not reachable from outside; the What? server relays audio to it for signed-in users only. Audio is held in memory for the sentence being recognised and is never written to disk. Text appears roughly half a second behind speech on a mid-range NVIDIA GPU. The default model understands English; `STT_MODEL=nemo-parakeet-tdt-0.6b-v3` covers 25 European languages. The "names and words to get right" list is not available in this mode yet.
 
 **Who is speaking (local mode).** For each sentence the speech container also computes a voiceprint: 256 numbers describing the sound of the voice. The What? server compares it with the voiceprints of people who have taught it their voice (Settings → Who is speaking → Teach What? my voice, about a minute of reading aloud) and labels the line with their name. Voices it does not know are grouped as Speaker 1, 2, 3 for that session only and nothing about them is kept. A person's voiceprint is used for their own captions, and for other people's only if they turn on "Recognise my voice on other people's devices". Voiceprints are biometric data: they are stored in the database, never sent to a browser, and deleted with "Forget my voice" or with the account. Very short remarks ("yes", "what?") carry too little voice to label and are shown with the line in progress; two people talking at once get one label.
+
+**Sounds (local mode).** Once a second the speech container also asks a small classifier what the last four seconds sounded like, and reports a sound when it starts: `Dog barking`, `Laughter`, `Music`, `Whistling`, `Birds`, `Applause`, `Coughing`, `Thunder`, and as alerts `Doorbell`, `Knocking`, `Phone ringing`, `Smoke alarm`, `Alarm`, `Siren`, `Crying`, `Something breaking`, `Car horn`. Alerts are shown in a stronger colour, make a phone vibrate where the browser allows it, and are repeated every 20 seconds while they last. In *Known voices* mode only the alerts are shown, so a television's music and laughter stay out. Sounds are saved to history in square brackets. Each person can switch them off in Settings.
+
+What to expect: on 162 test clips of 27 kinds of sound, 89 of 96 sounds it should name were named, 2 clips caused a wrong alert (an alarm clock taken for a phone and for a smoke alarm), about 1 clip in 12 of other noise got a wrong label (rain taken for thunder, church bells for music), and recordings of plain speech produced none. The doorbell and phone labels have not been checked against recordings. It labels a sound; it does not remove it from the speech, so captions can still be worse while the dog barks. It only hears while captions are running, and captions pause themselves after ten minutes without speech or sound, so **it is not a substitute for a flashing doorbell or smoke alarm**.
 
 **What to listen to (local mode).** The switch next to Start has three positions. *Everyone* captions all speech. *Known voices* shows a sentence only once its voice has been recognised as someone who taught What? their voice; words appear about a second and a half into each sentence instead of at once, a short reply ("yes") is kept only within four seconds of a recognised voice, and a guest without an account is not shown. *TV* captions everything in shorter pieces, without speaker labels, and never saves to history, whatever the Save switch says. What? cannot tell by sound whether a voice comes from a loudspeaker or a person; *Known voices* is the reliable way to keep the television out. A television's own closed captions will be more accurate than any microphone when they are available.
 
@@ -54,7 +59,7 @@ The Deepgram API key stays on the server. Audio goes directly from the browser t
 | Hardware | Any small machine | NVIDIA GPU recommended (about 3.5 GB of GPU memory); CPU works, more slowly |
 | Port | 3000, published on `127.0.0.1` for your reverse proxy | 8000, on the private Compose network. Also published on `127.0.0.1` for development; never expose it |
 | Stored data | `what-data` volume: the SQLite database (accounts, transcripts, voiceprints) | `stt-models` volume: the downloaded model. No audio, no text |
-| Image size | About 0.3 GB | About 4.5 GB, plus about 2.5 GB of model |
+| Image size | About 0.3 GB | About 4.6 GB, plus about 2.5 GB of model |
 | Runs as | `node` (uid 1000) | `stt` (uid 1000) |
 | Health check | `GET /api/health` | `GET /health` (reports the model and whether the GPU is in use) |
 
@@ -78,6 +83,7 @@ Connect to `ws://127.0.0.1:8000/ws` and:
   - `{"type": "interim", "text": "..."}` the current sentence so far; each one replaces the last
   - `{"type": "final", "text": "...", "voiced": 2.4, "level": -27.1}` the finished sentence, sent after a pause in speech, with the seconds of speech in it and its loudness in dBFS. An empty `text` means a noise was heard and discarded: clear any interim text
 - **Programme speech:** `/ws?profile=tv` cuts sentences shorter, for speech with few pauses.
+- **Everyday sounds:** with `/ws?sounds=1` you also get `{"type": "sound", "label": "doorbell", "text": "Doorbell", "alert": true, "score": 0.83}` when a sound starts. The labels, thresholds and rules are in [`stt/sounds.py`](stt/sounds.py)
 - **Telling voices apart:** connect to `/ws?speakers=1` and each `final` with at least one second of speech (and each `interim` from a second and a half) also has `"embedding"`: 256 numbers of unit length. Two embeddings from the same voice have a dot product of roughly 0.5 to 0.9, from different voices below 0.4. The container keeps none of them and does not know who anyone is; storing and matching is up to the caller ([`server/utils/voice.ts`](server/utils/voice.ts) shows how What? does it)
 
 ```python
@@ -104,7 +110,7 @@ Things to know before building on it:
 - It expects live speech. It is not a file-transcription service, and it has no timestamps.
 - Voice embeddings identify people. Treat them as personal data and do not pass them to browsers.
 - Recognition requests are handled one at a time, so several simultaneous streams share the GPU and each gets a little slower.
-- Settings are environment variables: `STT_MODEL`, `STT_DEVICE` (`auto`, `cuda`, `cpu`), `STT_PORT`, `STT_END_SILENCE_MS` (pause that ends a sentence, default 600), `STT_MAX_UTTERANCE_S` (default 20), `STT_INTERIM_EVERY_S` (default 0.5), `STT_SPEAKERS` (`0` leaves the voice model unloaded).
+- Settings are environment variables: `STT_MODEL`, `STT_DEVICE` (`auto`, `cuda`, `cpu`), `STT_PORT`, `STT_END_SILENCE_MS` (pause that ends a sentence, default 600), `STT_MAX_UTTERANCE_S` (default 20), `STT_INTERIM_EVERY_S` (default 0.5), `STT_SPEAKERS` (`0` leaves the voice model unloaded), `STT_SOUNDS` (`0` leaves the sound model unloaded).
 - The message format may still change while What? is below version 1.0.
 
 ## Run it
@@ -165,6 +171,7 @@ Everything is set in `.env`. See [.env.example](.env.example) for the full list 
 | `NUXT_APP_SECRET` | yes | Seals the sign-in cookie. 32+ characters (`openssl rand -base64 32`). |
 | `STT_PROVIDER` | no | `local` or `deepgram`. Default `deepgram` when unset; `.env.example` sets `local`. |
 | `STT_MODEL` | no | Local speech model. Default `nemo-parakeet-tdt-0.6b-v2` (English). |
+| `STT_SOUNDS` | no | `0` leaves the everyday-sounds model unloaded. Default `1`. |
 | `STT_URL` | no | Address of the local speech service. Default `ws://stt:8000/ws`. |
 | `DEEPGRAM_API_KEY` | Deepgram only | Server-side key used to mint short-lived browser tokens. Needs the Member role or higher. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | first start | Creates the first account when the database is empty. Password 10+ characters. |
@@ -229,7 +236,7 @@ None of them except `test:speech` needs a GPU, a speech model or a microphone, a
 | `tests/unit` | Voice matching and enrollment rules, speech tickets, the live-sharing hub, speaker labels | The functions directly (Vitest) |
 | `tests/api` | Sign-in, accounts and permissions, history privacy, retention, the speech relay, voice labels, listening modes, live sharing, the cloud-mode cap | Real HTTP and WebSocket calls to the built app, with a stand-in speech service (`tests/helpers/fake-stt.ts`) that says what each test tells it to |
 | `tests/e2e` | The screens: captions, saving, the listening switch, the voice wizard, sharing between two devices, People, the install banner | Playwright at phone width, Chromium's fake microphone, the same stand-in speech service |
-| `stt/tests` | Cutting audio into sentences, interim requests, what each message contains, voiceprints | Python `unittest` inside the `what-stt` image, with a scripted voice-activity detector; the recognition model is never loaded |
+| `stt/tests` | Cutting audio into sentences, interim requests, what each message contains, voiceprints, which sounds are announced and when | Python `unittest` inside the `what-stt` image, with a scripted voice-activity detector; the recognition model is never loaded |
 | `tests/speech` | That real speech comes back as the right words, and that one speaker's sentences have matching voiceprints | A public-domain recording played into the running container. `STT_TEST_EXPECT_DEVICE=cuda npm run test:speech` also fails if it has fallen back to the CPU |
 
 `npm run test:stt` needs the speech image (`docker compose --profile gpu build stt`, or `pull`); it mounts the current `stt/server.py` over the one in the image.
@@ -247,6 +254,22 @@ git tag v0.2.0 && git push origin v0.2.0
 - `stt/` — the local speech container (Python, ONNX Runtime). For `npm run dev`, start it with `docker compose --profile gpu up -d stt` and set `STT_URL=ws://127.0.0.1:8000/ws`.
 - `tests/` — see Tests above. `tests/helpers/` holds the pieces they share.
 - `shared/` — types and retention options used by both sides.
+
+## Models and their licences
+
+The code in this repository is MIT. The speech container uses these models and libraries, each under its own licence:
+
+| What | Used for | Licence | In the image? |
+|---|---|---|---|
+| NVIDIA Parakeet TDT 0.6b (ONNX export by the onnx-asr project) | Speech to text | CC BY 4.0 | No: downloaded on first start |
+| Silero VAD | Finding speech | MIT | Yes |
+| WeSpeaker ResNet34-LM (trained on VoxCeleb) | Voiceprints | CC BY 4.0 | Yes |
+| Zipformer audio tagging, small (k2 / icefall, trained on AudioSet) | Everyday sounds | Apache 2.0 | Yes |
+| onnx-asr, ONNX Runtime | Running the models | MIT | Yes |
+| sherpa-onnx | Running the sound model | Apache 2.0 | Yes |
+| NVIDIA CUDA and cuDNN libraries | GPU support | NVIDIA's own licence terms | Yes, as installed by `pip` |
+
+These are the licences stated by each project when this was written (November 2026). Check them yourself before redistributing the image or building a product on it.
 
 ## License
 

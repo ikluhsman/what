@@ -114,18 +114,20 @@ onBeforeUnmount(() => clearInterval(liveTimer))
         </div>
 
         <div class="mx-auto max-w-5xl space-y-4 font-medium leading-snug" :style="{ fontSize: `${cap.fontSize.value}px` }">
-          <p
-            v-for="line in cap.lines.value"
-            :key="line.id"
-            class="border-l-4 pl-3"
-            :class="showSpeakers ? speakerColor(line) : 'border-transparent'"
-          >
-            <span v-if="showSpeakers && hasSpeaker(line)" class="mb-1 block text-sm font-normal uppercase tracking-wide text-muted">
-              {{ speakerLabel(line) }}
-            </span>
-            {{ line.text }}
-            <span v-if="line.open && cap.interim.value" class="caption-interim">{{ cap.interim.value }}</span>
-          </p>
+          <template v-for="line in cap.lines.value" :key="line.id">
+            <SoundLine v-if="line.sound" :label="line.sound" :text="line.text" :alert="line.alert" />
+            <p
+              v-else
+              class="border-l-4 pl-3"
+              :class="showSpeakers ? speakerColor(line) : 'border-transparent'"
+            >
+              <span v-if="showSpeakers && hasSpeaker(line)" class="mb-1 block text-sm font-normal uppercase tracking-wide text-muted">
+                {{ speakerLabel(line) }}
+              </span>
+              {{ line.text }}
+              <span v-if="line.open && cap.interim.value" class="caption-interim">{{ cap.interim.value }}</span>
+            </p>
+          </template>
           <p v-if="cap.interim.value && !cap.lines.value.at(-1)?.open" class="caption-interim border-l-4 border-transparent pl-3">
             {{ cap.interim.value }}
           </p>

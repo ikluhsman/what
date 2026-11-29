@@ -18,6 +18,14 @@ has a second and a half of speech, so a caller can decide early whose voice it i
 ResNet34) that a caller can compare by cosine similarity to tell voices apart.
 This server keeps no fingerprints and does not know who anyone is.
 
+With /ws?sounds=1 the last few seconds of audio are also checked once a second
+for everyday sounds, and one is reported when it starts:
+                       {"type": "sound", "label": "doorbell", "text": "Doorbell",
+                        "alert": true, "score": 0.83}
+"alert" marks sounds worth interrupting for (doorbell, smoke alarm, knocking,
+a phone ringing, crying, something breaking, a siren, a car horn). The full
+list and the rules are in sounds.py.
+
 Audio is held in memory only for the utterance being recognised and is never
 written to disk. A voice-activity detector (Silero) cuts the stream into
 utterances; the recogniser (NVIDIA Parakeet through onnx-asr) is re-run on the
@@ -36,6 +44,8 @@ import numpy as np
 import onnxruntime as ort
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
+
+import sounds
 
 logging.basicConfig(level=logging.INFO, format="[stt] %(message)s")
 log = logging.getLogger("stt")
@@ -57,6 +67,9 @@ VAD_PATH = os.environ.get("STT_VAD_MODEL", os.path.join(os.path.dirname(__file__
 
 SPEAKER_PATH = os.environ.get("STT_SPEAKER_MODEL", os.path.join(os.path.dirname(__file__), "speaker.onnx"))
 SPEAKERS_ENABLED = os.environ.get("STT_SPEAKERS", "1") != "0"
+SOUND_MODEL = os.environ.get("STT_SOUND_MODEL", os.path.join(os.path.dirname(__file__), "sound", "model.int8.onnx"))
+SOUND_CLASSES = os.environ.get("STT_SOUND_CLASSES", os.path.join(os.path.dirname(__file__), "sound", "class_labels_indices.csv"))
+SOUNDS_ENABLED = os.environ.get("STT_SOUNDS", "1") != "0"
 EMBED_MIN_VOICED_S = 1.0
 EMBED_MAX_S = 12.0
 INTERIM_EMBED_MIN_VOICED_S = 1.5
@@ -79,6 +92,9 @@ INTERIM_EVERY_S = float(os.environ.get("STT_INTERIM_EVERY_S", "0.5"))
 state = {"ready": False, "device": "cpu"}
 recognizer = None
 gpu = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
+# The sound classifier runs on the CPU, on its own thread, so it never delays the words.
+cpu = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sound")
+sound_tagger = None
 
 
 def load_models():
@@ -193,9 +209,16 @@ def finalize(audio: np.ndarray, voiced_s: float, want_embedding: bool) -> dict:
 class Stream:
     """One listening session: cuts audio into utterances and recognises them."""
 
-    def __init__(self, ws, speakers: bool = False, profile: str = ""):
+    def __init__(self, ws, speakers: bool = False, profile: str = "", sounds_wanted: bool = False):
         self.ws = ws
         self.speakers = speakers
+        # Everyday sounds: the last few seconds are kept and checked once a second.
+        self.sounds_wanted = sounds_wanted
+        self.recent = np.zeros(0, dtype=np.float32)
+        self.heard_samples = 0           # all audio so far: the clock for sound announcements
+        self.unchecked_samples = 0
+        self.sound_jobs: asyncio.Queue = asyncio.Queue(maxsize=1)
+        self.sound_tracker = sounds.SoundTracker()
         self.end_silence_ms, self.long_utterance_s, self.max_utterance_s = PROFILES.get(
             profile, (END_SILENCE_MS, LONG_UTTERANCE_S, MAX_UTTERANCE_S))
         self.vad = Vad()
@@ -219,11 +242,37 @@ class Stream:
         if not whole:
             return
         samples = np.frombuffer(data[:whole], dtype="<i2").astype(np.float32) / 32768.0
+        if self.sounds_wanted:
+            self._remember(samples)
         buf = np.concatenate((self.pending, samples)) if self.pending.size else samples
         n = len(buf) // FRAME
         for i in range(n):
             self._frame(buf[i * FRAME:(i + 1) * FRAME])
         self.pending = buf[n * FRAME:].copy()
+
+    def _remember(self, samples: np.ndarray):
+        """Keep the last few seconds for the sound classifier and ask for a check once a second."""
+        window = int(sounds.WINDOW_S * SAMPLE_RATE)
+        self.recent = np.concatenate((self.recent, samples))[-window:]
+        self.heard_samples += len(samples)
+        self.unchecked_samples += len(samples)
+        if self.unchecked_samples >= sounds.EVERY_S * SAMPLE_RATE and not self.sound_jobs.full():
+            self.unchecked_samples = 0
+            self.sound_jobs.put_nowait((self.heard_samples / SAMPLE_RATE, self.recent.copy()))
+
+    async def sound_worker(self):
+        loop = asyncio.get_running_loop()
+        while True:
+            now, window = await self.sound_jobs.get()
+            rms = float(np.sqrt(np.mean(np.square(window)))) if len(window) else 0.0
+            if 20 * np.log10(max(rms, 1e-6)) < sounds.SILENCE_DB:
+                continue
+            scores = await loop.run_in_executor(cpu, sound_tagger.scores, window)
+            for sound in self.sound_tracker.update(scores, now):
+                await self.ws.send(json.dumps({
+                    "type": "sound", "label": sound.label, "text": sound.text,
+                    "alert": sound.alert, "score": round(scores[sound.label], 2),
+                }))
 
     def _frame(self, frame: np.ndarray):
         p = self.vad.prob(frame)
@@ -303,8 +352,15 @@ async def handle(ws):
         await ws.close(1008, "Unknown path")
         return
     params = query.split("&")
-    stream = Stream(ws, speakers="speakers=1" in params, profile="tv" if "profile=tv" in params else "")
+    stream = Stream(
+        ws,
+        speakers="speakers=1" in params,
+        profile="tv" if "profile=tv" in params else "",
+        sounds_wanted="sounds=1" in params and sound_tagger is not None,
+    )
     tasks = [asyncio.create_task(stream.worker()), asyncio.create_task(stream.ticker())]
+    if stream.sounds_wanted:
+        tasks.append(asyncio.create_task(stream.sound_worker()))
     try:
         await ws.send(json.dumps({"type": "ready"}))
         async for message in ws:
@@ -322,14 +378,14 @@ def http(connection, request):
     """Plain HTTP health check on the same port; anything else upgrades to WebSocket."""
     if request.path == "/health":
         if state["ready"]:
-            body = {"ok": True, "model": MODEL_NAME, "device": state["device"], "speakers": speaker_session is not None}
+            body = {"ok": True, "model": MODEL_NAME, "device": state["device"], "speakers": speaker_session is not None, "sounds": sound_tagger is not None}
             return connection.respond(HTTPStatus.OK, json.dumps(body) + "\n")
         return connection.respond(HTTPStatus.SERVICE_UNAVAILABLE, "loading\n")
     return None
 
 
 async def main():
-    global recognizer, vad_session, speaker_session
+    global recognizer, vad_session, speaker_session, sound_tagger
     log.info("Loading %s (first start downloads the model; this can take several minutes)...", MODEL_NAME)
     loop = asyncio.get_running_loop()
     async with serve(handle, HOST, PORT, process_request=http, max_size=1 << 20, ping_interval=20, ping_timeout=30):
@@ -340,6 +396,11 @@ async def main():
             opts.intra_op_num_threads = 2
             opts.log_severity_level = 3
             speaker_session = ort.InferenceSession(SPEAKER_PATH, sess_options=opts, providers=["CPUExecutionProvider"])
+        if SOUNDS_ENABLED and os.path.exists(SOUND_MODEL):
+            try:
+                sound_tagger = sounds.Tagger(SOUND_MODEL, SOUND_CLASSES)
+            except Exception as err:  # noqa: BLE001
+                log.warning("Sound labels are off: the classifier did not load (%s).", err)
         recognizer = await loop.run_in_executor(gpu, load_models)
         state["ready"] = True
         log.info("Ready on %s:%s using %s.", HOST, PORT, state["device"])

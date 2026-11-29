@@ -13,6 +13,7 @@ const usage = ref<{ dailyMinutes: number | null, usedMinutesToday: number }>({ d
 const pw = reactive({ current: '', next: '', busy: false })
 const localSpeech = ref(false)
 const voiceLabels = ref(true)
+const soundLabels = ref(true)
 const voice = ref({ available: false, enrolled: false, shared: false, createdAt: null as number | null, requiredSeconds: 15, targetSeconds: 25 })
 const wizardOpen = ref(false)
 const confirmForget = ref(false)
@@ -29,6 +30,7 @@ onMounted(async () => {
     usage.value = s
     localSpeech.value = s.localSpeech
     voiceLabels.value = s.voiceLabels
+    soundLabels.value = s.soundLabels
     if (s.localSpeech) voice.value = await $fetch('/api/voice')
   }
   catch (err) {
@@ -86,6 +88,17 @@ async function setVoiceLabels(on: boolean) {
   }
   catch (err) {
     voiceLabels.value = !on
+    toast.add({ title: apiErrorMessage(err, 'Could not save.'), color: 'error' })
+  }
+}
+
+async function setSoundLabels(on: boolean) {
+  try {
+    await $fetch('/api/settings', { method: 'PUT', body: { soundLabels: on } })
+    toast.add({ title: on ? 'Sounds will be shown the next time you press Start.' : 'Sounds will no longer be shown.' })
+  }
+  catch (err) {
+    soundLabels.value = !on
     toast.add({ title: apiErrorMessage(err, 'Could not save.'), color: 'error' })
   }
 }
@@ -183,6 +196,17 @@ async function signOut() {
             <UButton v-if="voice.enrolled" label="Forget my voice" icon="i-lucide-trash-2" color="neutral" variant="ghost" size="lg" @click="confirmForget = true" />
           </div>
         </div>
+      </section>
+
+      <section v-if="localSpeech" class="space-y-4">
+        <h2 class="text-lg font-semibold">Sounds</h2>
+        <USwitch
+          v-model="soundLabels"
+          size="xl"
+          label="Show sounds"
+          description="A doorbell, knocking, a phone ringing, a smoke alarm, laughter, music, a dog barking and similar sounds are noted between the captions. For the doorbell, alarms and the like, a phone that can vibrate also buzzes. It is sometimes wrong, and it has to be running to hear anything."
+          @update:model-value="setSoundLabels"
+        />
       </section>
 
       <section v-if="!localSpeech" class="space-y-3">

@@ -87,6 +87,7 @@ describe('reading someone else\'s captions', () => {
 
     speech.interim('Dinner is')
     speech.final('Dinner is at six.', { voice: voice(7, 1) })
+    speech.sound('doorbell', 'Doorbell', true)
     speech.final('') // a discarded noise
     await reader.waitFor(m => m.type === 'final' && m.text === '')
     expect(reader.messages).toEqual([
@@ -94,9 +95,10 @@ describe('reading someone else\'s captions', () => {
       { type: 'live', on: true },
       { type: 'interim', text: 'Dinner is' },
       { type: 'final', text: 'Dinner is at six.', speaker: { index: 0 } },
+      { type: 'sound', label: 'doorbell', text: 'Doorbell', alert: true },
       { type: 'final', text: '' }
     ])
-    for (const message of reader.raw) expect(message).not.toMatch(/embedding|voiced|level/)
+    for (const message of reader.raw) expect(message).not.toMatch(/embedding|voiced|level|score/)
 
     socket.close()
     await reader.waitFor(m => m.type === 'live' && m.on === false && reader.messages.indexOf(m) > 1)
@@ -114,6 +116,7 @@ describe('reading someone else\'s captions', () => {
 
     const first = await openStream(app, stt, owner)
     first.speech.final('Said before anyone joined.')
+    first.speech.sound('dog', 'Dog barking') // a passing sound is not replayed to someone who joins later
     first.speech.interim('Half a sen')
     await first.socket.waitFor(m => m.type === 'interim')
     const reader = await connect(await watchUrl(app, late, ownerId))

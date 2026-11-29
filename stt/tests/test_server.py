@@ -318,10 +318,11 @@ class HealthCheck(unittest.TestCase):
         self.assertEqual(status, HTTPStatus.SERVICE_UNAVAILABLE)
 
     def test_reports_model_device_and_voice_support_when_ready(self):
-        with mock.patch.dict(server.state, {"ready": True, "device": "cuda"}), mock.patch.object(server, "speaker_session", object()):
+        with mock.patch.dict(server.state, {"ready": True, "device": "cuda"}), mock.patch.object(server, "speaker_session", object()), \
+             mock.patch.object(server, "sound_tagger", None):
             status, body = server.http(self.Connection(), self.Request("/health"))
         self.assertEqual(status, HTTPStatus.OK)
-        self.assertEqual(json.loads(body), {"ok": True, "model": server.MODEL_NAME, "device": "cuda", "speakers": True})
+        self.assertEqual(json.loads(body), {"ok": True, "model": server.MODEL_NAME, "device": "cuda", "speakers": True, "sounds": False})
 
     def test_leaves_every_other_path_to_the_websocket(self):
         self.assertIsNone(server.http(self.Connection(), self.Request("/ws")))

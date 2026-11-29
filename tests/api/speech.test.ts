@@ -22,7 +22,7 @@ afterAll(async () => {
 /** Nothing that identifies a voice may ever reach a browser. */
 function expectNoVoiceprints(raw: string[]) {
   for (const message of raw) {
-    expect(message).not.toMatch(/embedding|voiced|level/)
+    expect(message).not.toMatch(/embedding|voiced|level|score/)
     expect(message).not.toMatch(/\[\s*-?\d/) // no arrays of numbers
   }
 }
@@ -228,6 +228,67 @@ describe('teaching a voice', () => {
     const before = (await other.get('/api/live')).data.knownVoices
     await admin.delete(`/api/admin/users/${id}`)
     expect((await other.get('/api/live')).data.knownVoices).toBe(before - 1)
+  })
+})
+
+describe('everyday sounds', () => {
+  it('are asked for by default and passed on without the classifier\'s score', async () => {
+    const { client } = await addPerson(app, admin, 'hearer')
+    const { socket, speech } = await openStream(app, stt, client)
+    expect(speech.params.get('sounds')).toBe('1')
+    speech.final('Hello.')
+    speech.sound('dog', 'Dog barking')
+    speech.sound('doorbell', 'Doorbell', true)
+    await socket.waitFor(m => m.label === 'doorbell')
+    expect(socket.messages.slice(1)).toEqual([
+      { type: 'final', text: 'Hello.' },
+      { type: 'sound', label: 'dog', text: 'Dog barking', alert: false },
+      { type: 'sound', label: 'doorbell', text: 'Doorbell', alert: true }
+    ])
+    expectNoVoiceprints(socket.raw)
+    socket.close()
+  })
+
+  it('are not asked for when the person has switched them off', async () => {
+    const { client } = await addPerson(app, admin, 'no-sounds')
+    expect((await client.get('/api/settings')).data.soundLabels).toBe(true)
+    expect((await client.put('/api/settings', { soundLabels: false })).data.soundLabels).toBe(false)
+    const { socket, speech } = await openStream(app, stt, client)
+    expect(speech.params.get('sounds')).toBeNull()
+    expect(speech.params.get('speakers')).toBe('1') // the two switches are separate
+    socket.close()
+  })
+
+  it('are not asked for while teaching or checking a voice', async () => {
+    const { client } = await addPerson(app, admin, 'lesson-sounds')
+    for (const mode of ['enroll', 'verify'] as const) {
+      const { socket, speech } = await openStream(app, stt, client, { mode })
+      expect(speech.params.get('sounds'), mode).toBeNull()
+      socket.close()
+      await socket.closed
+    }
+  })
+
+  it('in Known voices mode only the alerts get through', async () => {
+    const { client } = await addPerson(app, admin, 'quiet-house')
+    await teachVoice(app, stt, client, 20)
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'known' })
+    speech.sound('music', 'Music') // the television
+    speech.sound('laughter', 'Laughter')
+    speech.sound('smoke-alarm', 'Smoke alarm', true)
+    await socket.waitFor(m => m.type === 'sound')
+    await sleep(100)
+    expect(socket.messages.slice(1)).toEqual([{ type: 'sound', label: 'smoke-alarm', text: 'Smoke alarm', alert: true }])
+    socket.close()
+  })
+
+  it('in TV mode they are shown like any other', async () => {
+    const { client } = await addPerson(app, admin, 'tv-sounds')
+    const { socket, speech } = await openStream(app, stt, client, { listen: 'tv' })
+    expect(speech.params.get('sounds')).toBe('1')
+    speech.sound('music', 'Music')
+    expect(await socket.waitFor(m => m.type === 'sound')).toEqual({ type: 'sound', label: 'music', text: 'Music', alert: false })
+    socket.close()
   })
 })
 

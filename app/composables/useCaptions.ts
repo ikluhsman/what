@@ -8,6 +8,10 @@ export interface CaptionLine {
   text: string
   at: number
   open: boolean
+  /** Set when this is a sound such as a doorbell rather than speech; `text` then describes it. */
+  sound: string | null
+  /** A sound worth interrupting for. */
+  alert: boolean
 }
 
 /** What the captions pay attention to. 'known' and 'tv' need the local speech service. */
@@ -73,14 +77,18 @@ function currentLine(): CaptionLine | undefined {
   return last?.open ? last : undefined
 }
 
+/** Whether what is on screen now goes to history. */
+function keeping(): boolean {
+  // Television is never kept in history. A device that is only reading someone
+  // else's captions follows its own Save switch, whatever its own mode says.
+  return saveEnabled.value && (watching.value ? true : listenMode.value !== 'tv')
+}
+
 function closeLine() {
   const line = currentLine()
   if (!line) return
   line.open = false
-  // Television is never kept in history. A device that is only reading someone
-  // else's captions follows its own Save switch, whatever its own mode says.
-  const keep = saveEnabled.value && (watching.value ? true : listenMode.value !== 'tv')
-  if (keep && line.text.trim()) {
+  if (keeping() && line.text.trim()) {
     saveQueue.push({ text: line.text.trim(), speaker: line.speaker, speakerName: line.speakerName, at: line.at })
     unsaved.value = saveQueue.length
   }
@@ -96,8 +104,33 @@ function appendFinal(text: string, speaker: number | null, speakerName: string |
     line.text = `${line.text} ${text}`
   }
   else {
-    lines.value.push({ id: nextLineId++, speaker, speakerName, text, at: Date.now(), open: true })
+    lines.value.push({ id: nextLineId++, speaker, speakerName, text, at: Date.now(), open: true, sound: null, alert: false })
     if (lines.value.length > MAX_LINES_ON_SCREEN) lines.value.splice(0, lines.value.length - MAX_LINES_ON_SCREEN)
+  }
+}
+
+// A sound that is not speech (a doorbell, laughter, a dog), shown between the
+// captions the way television captions show [music]. It ends the line in
+// progress, and is kept in history as its description in square brackets.
+const SOUND_REPEAT_MS = 15_000
+
+function addSound(label: string, text: string, alert: boolean) {
+  const now = Date.now()
+  const last = lines.value[lines.value.length - 1]
+  if (last?.sound === label && now - last.at < SOUND_REPEAT_MS) return
+  clearLineGap()
+  closeLine()
+  lastSpeechAt = now // someone or something is there: do not pause for silence
+  lines.value.push({ id: nextLineId++, speaker: null, speakerName: null, text, at: now, open: false, sound: label, alert })
+  if (lines.value.length > MAX_LINES_ON_SCREEN) lines.value.splice(0, lines.value.length - MAX_LINES_ON_SCREEN)
+  if (keeping()) {
+    saveQueue.push({ text: `[${text}]`, speaker: null, speakerName: null, at: now })
+    unsaved.value = saveQueue.length
+  }
+  if (alert) {
+    // A buzz for people who will not hear the doorbell or the alarm itself. Not every device can.
+    try { navigator.vibrate?.([250, 120, 250]) }
+    catch { /* not allowed just now */ }
   }
 }
 
@@ -158,6 +191,10 @@ function onMessage(raw: string) {
   if (msg.type === 'live' && watching.value) {
     watching.value = { ...watching.value, live: !!msg.on }
     if (!msg.on) { interim.value = ''; clearLineGap(); closeLine() }
+    return
+  }
+  if (msg.type === 'sound') {
+    if (typeof msg.label === 'string' && typeof msg.text === 'string' && msg.text) addSound(msg.label, msg.text, msg.alert === true)
     return
   }
   if (provider === 'local') {

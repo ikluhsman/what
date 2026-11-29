@@ -14,6 +14,11 @@
 //   tv                  everything, cut into shorter pieces for unbroken programme speech,
 //                       without speaker labels
 //
+// When the person has sounds switched on, the speech container also reports
+// everyday sounds (a doorbell, laughter, a dog). In known-voices mode only the
+// ones marked as alerts are passed on, so a television's music stays out but a
+// smoke alarm does not.
+//
 // Voiceprints from the speech container stop here. They are never sent to the browser.
 type Mode = 'live' | 'enroll' | 'verify'
 type Listen = 'everyone' | 'known' | 'tv'
@@ -25,6 +30,7 @@ interface Link {
   mode: Mode
   listen: Listen
   labels: boolean
+  sounds: boolean
   speakers: SessionSpeakers | null
   /** known-voices mode: the utterance in progress has been recognised as a known person */
   utteranceKnown: boolean
@@ -78,6 +84,14 @@ function translate(link: Link, raw: string): { data: string, kind: string } | nu
     }
     return { data: JSON.stringify({ type: 'interim', text }), kind }
   }
+  if (kind === 'sound') {
+    if (link.mode !== 'live' || !link.sounds) return null
+    const label = String(msg?.label || '').slice(0, 40)
+    const described = text.slice(0, 60)
+    const alert = msg?.alert === true
+    if (!label || !described || (link.listen === 'known' && !alert)) return null
+    return { data: JSON.stringify({ type: 'sound', label, text: described, alert }), kind }
+  }
   if (kind !== 'final') return { data: JSON.stringify({ type: kind }), kind }
 
   const out: Record<string, unknown> = { type: 'final', text }
@@ -115,7 +129,8 @@ export default defineWebSocketHandler({
     const wantVoices = mode !== 'live' || labels
     if (mode === 'enroll') beginEnrollment(user.id)
 
-    const query = [wantVoices ? 'speakers=1' : '', mode === 'live' && listen === 'tv' ? 'profile=tv' : ''].filter(Boolean).join('&')
+    const sounds = mode === 'live' && !!user.sound_labels
+    const query = [wantVoices ? 'speakers=1' : '', mode === 'live' && listen === 'tv' ? 'profile=tv' : '', sounds ? 'sounds=1' : ''].filter(Boolean).join('&')
     const upstream = new WebSocket(appConfig().sttUrl + (query ? `?${query}` : ''))
     upstream.binaryType = 'arraybuffer'
     const link: Link = {
@@ -125,6 +140,7 @@ export default defineWebSocketHandler({
       mode,
       listen,
       labels,
+      sounds,
       speakers: labels ? new SessionSpeakers(knownVoicesFor(user.id)) : null,
       utteranceKnown: false,
       lastKnownAt: 0
@@ -142,7 +158,7 @@ export default defineWebSocketHandler({
       if (!out) return
       peer.send(out.data)
       // People this person shares with read the same captions as they happen.
-      if (link.mode === 'live' && (out.kind === 'interim' || out.kind === 'final')) publish(link.userId, out.data, out.kind === 'final' && out.data !== CLEAR)
+      if (link.mode === 'live' && (out.kind === 'interim' || out.kind === 'final' || out.kind === 'sound')) publish(link.userId, out.data, out.kind === 'final' && out.data !== CLEAR)
     }
     // The speech service went away or was never there. A connection that fails
     // to open raises only "error" in Node's WebSocket; no "close" follows.

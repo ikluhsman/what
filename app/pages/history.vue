@@ -78,6 +78,9 @@ async function removeAll() {
   }
 }
 
+// Sounds (a doorbell, laughter) are saved as their description in square brackets.
+const isSound = (text: string) => text.startsWith('[') && text.endsWith(']')
+
 const multiSpeaker = computed(() => new Set(openSegments.value.filter(s => hasSpeaker(s)).map(s => speakerKey(s))).size > 1 || openSegments.value.some(s => s.speakerName))
 
 onMounted(load)
@@ -115,7 +118,7 @@ onMounted(load)
               <span class="mr-2 text-sm text-muted">
                 {{ fmtTime.format(seg.at) }}<template v-if="multiSpeaker && hasSpeaker(seg)"> · {{ speakerLabel(seg) }}</template>
               </span>
-              {{ seg.text }}
+              <span :class="{ 'italic text-muted': isSound(seg.text) }">{{ seg.text }}</span>
             </p>
           </div>
         </div>

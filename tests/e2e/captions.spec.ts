@@ -52,6 +52,47 @@ test('nothing is saved with the Save switch off', async ({ signIn, stt, admin })
   expect((await admin.get('/api/conversations')).data).toEqual([])
 })
 
+test('sounds are noted between the captions and kept in history', async ({ signIn, stt }) => {
+  const page = await signIn()
+  const saved = page.waitForResponse(isSave)
+  await page.getByRole('button', { name: 'Start' }).click()
+  const speech = await stt.next()
+  expect(speech.params.get('sounds')).toBe('1')
+
+  speech.final('I think someone is coming.')
+  speech.sound('dog', 'Dog barking')
+  speech.sound('doorbell', 'Doorbell', true)
+  speech.final('I will get it.')
+  await expect(page.getByText('I will get it.')).toBeVisible()
+
+  // Sounds are their own lines, in order, and do not swallow the speech around them.
+  await expect(page.locator('[data-sound]')).toHaveText(['Dog barking', 'Doorbell'])
+  await expect(page.getByRole('alert').filter({ hasText: 'Doorbell' })).toBeVisible()
+  await expect(page.getByRole('alert').filter({ hasText: 'Dog barking' })).toHaveCount(0)
+  const order = await page.locator('main p').allTextContents()
+  expect(order.map(t => t.trim())).toEqual(['I think someone is coming.', 'Dog barking', 'Doorbell', 'I will get it.'])
+
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await saved
+  await page.getByRole('link', { name: 'History' }).click()
+  await page.getByText('I think someone is coming.').click()
+  await expect(page.getByText('[Dog barking]', { exact: true })).toBeVisible()
+  await expect(page.getByText('[Doorbell]', { exact: true })).toBeVisible()
+})
+
+test('sounds can be switched off in Settings', async ({ signIn, stt }) => {
+  const page = await signIn()
+  await page.getByRole('link', { name: 'Settings' }).click()
+  const toggle = page.getByRole('switch', { name: 'Show sounds' })
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await toggle.click()
+  await expect(page.getByText('Sounds will no longer be shown.', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Captions' }).click()
+  await page.getByRole('button', { name: 'Start' }).click()
+  const speech = await stt.next()
+  expect(speech.params.get('sounds')).toBeNull()
+})
+
 test('TV mode shows a programme and never saves it', async ({ signIn, stt, admin }) => {
   const page = await signIn()
   await page.getByRole('radio', { name: 'TV' }).click()

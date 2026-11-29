@@ -141,10 +141,14 @@ describe('settings', () => {
   it('remembers the voice-label switch per person', async () => {
     const { client: a } = await addPerson(app, admin, 'switch-a')
     const { client: b } = await addPerson(app, admin, 'switch-b')
-    expect((await a.get('/api/settings')).data).toMatchObject({ voiceLabels: true, localSpeech: true, dailyMinutes: null })
+    expect((await a.get('/api/settings')).data).toMatchObject({ voiceLabels: true, soundLabels: true, localSpeech: true, dailyMinutes: null })
     expect((await a.put('/api/settings', { voiceLabels: false })).data.voiceLabels).toBe(false)
     expect((await a.get('/api/settings')).data.voiceLabels).toBe(false)
     expect((await b.get('/api/settings')).data.voiceLabels).toBe(true)
+    // The sounds switch is separate and untouched.
+    expect((await a.get('/api/settings')).data.soundLabels).toBe(true)
+    expect((await a.put('/api/settings', { soundLabels: false })).data).toMatchObject({ soundLabels: false, voiceLabels: false })
+    expect((await b.get('/api/settings')).data.soundLabels).toBe(true)
   })
 
   it('tidies the list of names and words', async () => {
