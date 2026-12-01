@@ -57,12 +57,12 @@ describe('vector maths', () => {
 })
 
 describe('SessionSpeakers', () => {
-  const known = () => new SessionSpeakers([{ name: 'ian', vector: f32(voice(1)) }, { name: 'jim', vector: f32(voice(2)) }])
+  const known = () => new SessionSpeakers([{ name: 'john', vector: f32(voice(1)) }, { name: 'jane', vector: f32(voice(2)) }])
 
   it('names a registered person', () => {
     const s = known()
-    expect(s.identify(f32(voice(1, 1)), 3)).toEqual({ name: 'ian' })
-    expect(s.identify(f32(voice(2, 4)), 3)).toEqual({ name: 'jim' })
+    expect(s.identify(f32(voice(1, 1)), 3)).toEqual({ name: 'john' })
+    expect(s.identify(f32(voice(2, 4)), 3)).toEqual({ name: 'jane' })
     expect(s.hasKnownVoices).toBe(true)
   })
 
@@ -72,7 +72,7 @@ describe('SessionSpeakers', () => {
     expect(s.identify(f32(voice(8, 1)), 3)).toEqual({ index: 1 })
     expect(s.identify(f32(voice(7, 2)), 3)).toEqual({ index: 0 })
     expect(s.identify(f32(voice(8, 2)), 1.2)).toEqual({ index: 1 })
-    expect(s.identify(f32(voice(1, 2)), 3)).toEqual({ name: 'ian' })
+    expect(s.identify(f32(voice(1, 2)), 3)).toEqual({ name: 'john' })
   })
 
   it('does not start a new speaker from under two seconds of speech', () => {
@@ -83,9 +83,9 @@ describe('SessionSpeakers', () => {
 
   it('needs a closer match from a short utterance', () => {
     const nearly = f32(withCosine(voice(1), 0.48))
-    expect(known().identify(nearly, 3)).toEqual({ name: 'ian' })
+    expect(known().identify(nearly, 3)).toEqual({ name: 'john' })
     expect(known().identify(nearly, 1.5)).toBeNull()
-    expect(known().knownMatch(nearly, 3)).toBe('ian')
+    expect(known().knownMatch(nearly, 3)).toBe('john')
     expect(known().knownMatch(nearly, 1.5)).toBeNull()
   })
 
@@ -120,7 +120,7 @@ describe('SessionSpeakers', () => {
   it('checks for a known voice without remembering strangers', () => {
     const s = known()
     expect(s.knownMatch(f32(voice(7)), 3)).toBeNull()
-    expect(s.knownMatch(f32(voice(2, 1)), 3)).toBe('jim')
+    expect(s.knownMatch(f32(voice(2, 1)), 3)).toBe('jane')
     expect(s.identify(f32(voice(9)), 3)).toEqual({ index: 0 })
   })
 })

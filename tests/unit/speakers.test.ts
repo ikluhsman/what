@@ -3,10 +3,10 @@ import { hasSpeaker, speakerColor, speakerKey, speakerLabel } from '../../app/ut
 
 describe('speaker labels on screen', () => {
   it('shows a registered person by name', () => {
-    const line = { speaker: null, speakerName: 'ian' }
+    const line = { speaker: null, speakerName: 'john' }
     expect(hasSpeaker(line)).toBe(true)
-    expect(speakerLabel(line)).toBe('ian')
-    expect(speakerKey(line)).toBe('n:ian')
+    expect(speakerLabel(line)).toBe('john')
+    expect(speakerKey(line)).toBe('n:john')
   })
 
   it('numbers unknown voices from 1', () => {
@@ -27,9 +27,9 @@ describe('speaker labels on screen', () => {
   })
 
   it('gives each voice a steady colour', () => {
-    expect(speakerColor({ speaker: null, speakerName: 'ian' })).toBe(speakerColor({ speaker: null, speakerName: 'ian' }))
+    expect(speakerColor({ speaker: null, speakerName: 'john' })).toBe(speakerColor({ speaker: null, speakerName: 'john' }))
     expect(speakerColor({ speaker: 1 })).toBe(speakerColor({ speaker: 7 })) // six colours, reused in turn
     expect(speakerColor({ speaker: 0 })).not.toBe(speakerColor({ speaker: 1 }))
-    expect(speakerColor({ speaker: null, speakerName: 'ian' })).toMatch(/^border-/)
+    expect(speakerColor({ speaker: null, speakerName: 'john' })).toMatch(/^border-/)
   })
 })

@@ -195,9 +195,9 @@ describe('teaching a voice', () => {
   })
 
   it('names a person on their own captions, and on other people\'s only if they agreed', async () => {
-    const { client: ian } = await addPerson(app, admin, 'ian')
+    const { client: john } = await addPerson(app, admin, 'john')
     const { client: dad } = await addPerson(app, admin, 'dad')
-    await teachVoice(app, stt, ian, 5, false)
+    await teachVoice(app, stt, john, 5, false)
 
     const label = async (client: Client) => {
       const { socket, speech } = await openStream(app, stt, client)
@@ -208,14 +208,14 @@ describe('teaching a voice', () => {
       await socket.closed
       return speaker
     }
-    expect(await label(ian)).toEqual({ name: 'ian' })
+    expect(await label(john)).toEqual({ name: 'john' })
     expect(await label(dad)).toEqual({ index: 0 }) // not shared: a stranger to dad's device
 
-    expect((await ian.put('/api/voice', { shared: true })).data.shared).toBe(true)
-    expect(await label(dad)).toEqual({ name: 'ian' })
+    expect((await john.put('/api/voice', { shared: true })).data.shared).toBe(true)
+    expect(await label(dad)).toEqual({ name: 'john' })
     expect((await dad.get('/api/live')).data.knownVoices).toBe(1)
 
-    await ian.put('/api/voice', { shared: false })
+    await john.put('/api/voice', { shared: false })
     expect(await label(dad)).toEqual({ index: 0 })
     expect((await dad.get('/api/live')).data.knownVoices).toBe(0)
   })

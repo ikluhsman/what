@@ -49,11 +49,11 @@ describe('signing in', () => {
 
 describe('accounts', () => {
   it('lets only people with the permission see and add accounts', async () => {
-    const { client: jim } = await addPerson(app, admin, 'jim')
-    expect((await jim.get('/api/admin/users')).status).toBe(403)
-    expect((await jim.post('/api/admin/users', { username: 'sneaky', password: PASSWORD })).status).toBe(403)
-    expect((await jim.delete('/api/admin/users/1')).status).toBe(403)
-    expect((await jim.post('/api/admin/users/1/password', { password: PASSWORD })).status).toBe(403)
+    const { client: jane } = await addPerson(app, admin, 'jane')
+    expect((await jane.get('/api/admin/users')).status).toBe(403)
+    expect((await jane.post('/api/admin/users', { username: 'sneaky', password: PASSWORD })).status).toBe(403)
+    expect((await jane.delete('/api/admin/users/1')).status).toBe(403)
+    expect((await jane.post('/api/admin/users/1/password', { password: PASSWORD })).status).toBe(403)
   })
 
   it('lists accounts without passwords or transcripts', async () => {

@@ -25,7 +25,7 @@ describe('history', () => {
     const now = Date.now()
     const { id, saved } = await conversation(client, [
       { text: '  Dinner is at six.  ', speaker: 0, at: now - 2000 },
-      { text: 'I will bring bread.', speakerName: 'ian', speaker: 3, at: now - 1000 },
+      { text: 'I will bring bread.', speakerName: 'john', speaker: 3, at: now - 1000 },
       { text: '   ', at: now },
       { text: 'See you then.', at: now }
     ])
@@ -34,7 +34,7 @@ describe('history', () => {
     const { data } = await client.get(`/api/conversations/${id}`)
     expect(data.segments.map((s: any) => [s.text, s.speaker, s.speakerName])).toEqual([
       ['Dinner is at six.', 0, null],
-      ['I will bring bread.', null, 'ian'], // a name replaces the number
+      ['I will bring bread.', null, 'john'], // a name replaces the number
       ['See you then.', null, null]
     ])
     expect(data.segments[0].at).toBe(now - 2000)
